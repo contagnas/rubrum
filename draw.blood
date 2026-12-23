@@ -1,23 +1,33 @@
 namespace rubrum
 
-const BG: u32 = 0x14171e
-const BAR: u32 = 0x1d2029
-const TEXT: u32 = 0xf3f5fa
-const DIM: u32 = 0xa6afc1
-const EDGE: u32 = 0x393f4c
-const ACCENT: u32 = 0x5fe1bd
+const BG: u32 = 0x0c0c0d
+const GRID: u32 = 0x2a2a2c
+const BAR: u32 = 0x171718
+const PANEL: u32 = 0x1d1d1f
+const HEADER: u32 = 0x262628
+const SHADOW: u32 = 0x050506
+const EDGE: u32 = 0x373739
+const BORDER: u32 = 0x49494c
+const GRIP: u32 = 0x77777b
+const BUTTON: u32 = 0x2e2e31
+const HOVER: u32 = 0x414144
+const TEXT: u32 = 0xf7f7f7
+const PORT_TEXT: u32 = 0xdedee0
+const DIM: u32 = 0xafafb3
+const ACCENT: u32 = 0xff3848
+const ACTIVE: u32 = 0x54171e
+const WARNING: u32 = 0xff8b92
 
 fn tint(media: u32) -> u32 {
     if media == 1 { return ACCENT }
-    if media == 2 { return 0xc199ff }
-    if media == 3 { return 0xffb663 }
-    0x83b8ff
+    if media == 2 { return 0xff9a9f }
+    if media == 3 { return 0xe1e1e3 }
+    0x949498
 }
 fn shade(media: u32) -> u32 {
-    if media == 1 { return 0x233f3f }
-    if media == 2 { return 0x3d3053 }
-    if media == 3 { return 0x503a29 }
-    0x283c54
+    if media == 1 { return 0x44191e }
+    if media == 2 { return 0x46282b }
+    BUTTON
 }
 fn label(x: f64, y: f64, w: f64, size: f64, weight: u32, color: u32, value: str) needs { Host } {
     Host.text(x,y,w,size,weight,color,std.bytes.of_str(value).view_of())
@@ -71,19 +81,19 @@ fn node(g: Graph, i: u64, h: Hit, s: App) needs { Host } {
     let high = height(n)
     let accent = tint(n.media)
     let hovering = h.node == n.handle || n.handle == s.moving
-    let edge = if hovering { accent } else { 0x484e5eu32 }
-    Host.rect(x-1.0,y+4.0,w+2.0,high,14.0,0x0e1016)
+    let edge = if hovering { accent } else { BORDER }
+    Host.rect(x-1.0,y+4.0,w+2.0,high,14.0,SHADOW)
     Host.rect(x,y,w,high,12.0,edge)
-    Host.rect(x+1.0,y+1.0,w-2.0,high-2.0,11.0,0x222631)
-    Host.rect(x+1.0,y+1.0,w-2.0,51.0,11.0,0x2a2e3a)
-    Host.rect(x+1.0,y+40.0,w-2.0,12.0,0.0,0x2a2e3a)
+    Host.rect(x+1.0,y+1.0,w-2.0,high-2.0,11.0,PANEL)
+    Host.rect(x+1.0,y+1.0,w-2.0,51.0,11.0,HEADER)
+    Host.rect(x+1.0,y+40.0,w-2.0,12.0,0.0,HEADER)
     Host.rect(x+1.0,y+52.0,w-2.0,1.0,0.0,EDGE)
     icon(x+30.0,y+26.0,n)
     label(x+56.0,y+18.0,w-83.0,14.5,650,TEXT,n.label)
     label(x+56.0,y+36.0,w-83.0,11.5,500,DIM,"${role(n)}   ·   #${n.id}")
     for k in 0..3u64 {
-        dot(x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,0x737b8e)
-        dot(x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,0x737b8e)
+        dot(x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
+        dot(x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
     }
     let single = n.inputs == 0 || n.outputs == 0
     let span = if single { w } else { w*0.5 }
@@ -95,14 +105,14 @@ fn node(g: Graph, i: u64, h: Hit, s: App) needs { Host } {
         let left = if port.output { x+w-span } else { x }
         if hot { Host.rect(left+4.0,j.y-13.0,span-8.0,26.0,6.0,shade(port.media)) }
         let tx = if port.output && !single { left+5.0 } else { left+18.0 }
-        label(tx,j.y,span-28.0,13.0,500,if hot { c } else { 0xe0e5efu32 },port.label)
+        label(tx,j.y,span-28.0,13.0,500,if hot { TEXT } else { PORT_TEXT },port.label)
         if port.output {
             Host.line(x+w-21.0,j.y-3.0,x+w-18.0,j.y,1.6,DIM)
             Host.line(x+w-21.0,j.y+3.0,x+w-18.0,j.y,1.6,DIM)
         }
         dot(j.x,j.y,8.5,BG)
         dot(j.x,j.y,if hot { 7.5 } else { 6.0 },c)
-        if !port.linked && !hot { dot(j.x,j.y,3.9,0x1a1d26) }
+        if !port.linked && !hot { dot(j.x,j.y,3.9,BAR) }
         if hot { dot(j.x,j.y,3.7,TEXT) }
     }
 }
@@ -149,7 +159,7 @@ fn header(s: App, h: Hit, online: bool) needs { Host } {
     label(63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")
     if s.w > 815.0 {
         Host.rect(180.0,21.0,1.0,22.0,0.0,EDGE)
-        dot(200.0,32.0,4.0,if online { ACCENT } else { 0xffae69u32 })
+        dot(200.0,32.0,4.0,if online { ACCENT } else { GRIP })
         label(212.0,32.0,100.0,13.0,500,DIM,if online { "PipeWire" } else { "Offline" })
     }
     let x = s.w-502.0
@@ -158,21 +168,24 @@ fn header(s: App, h: Hit, online: bool) needs { Host } {
     for i in 0..4u64 {
         let a = x+i.to_f64()*78.0
         let k = i.to_u32()
-        if k == s.filter || h.control == k+1 {
-            Host.rect(a,15.0,78.0,34.0,7.0,if k == s.filter { 0x373e4eu32 } else { 0x272c36u32 })
+        if k == s.filter {
+            Host.rect(a,15.0,78.0,34.0,7.0,ACCENT)
+            Host.rect(a+1.0,16.0,76.0,32.0,6.0,ACTIVE)
+        } else if h.control == k+1 {
+            Host.rect(a,15.0,78.0,34.0,7.0,HEADER)
         }
         if i != 0 { dot(a+15.0,32.0,3.5,tint(k)) }
         label(a+(if i == 0 { 30.0 } else { 26.0 }),32.0,50.0,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
     }
     let left = s.w-170.0
-    Host.rect(left,14.0,106.0,36.0,8.0,if h.control == 5 { 0x404959u32 } else { 0x303643u32 })
+    Host.rect(left,14.0,106.0,36.0,8.0,if h.control == 5 { HOVER } else { BUTTON })
     for i in 0..2u64 {
         for j in 0..2u64 {
             Host.rect(left+14.0+i.to_f64()*8.0,25.0+j.to_f64()*8.0,6.0,6.0,1.5,TEXT)
         }
     }
     label(left+37.0,32.0,66.0,13.0,600,TEXT,"Arrange")
-    Host.rect(s.w-56.0,14.0,36.0,36.0,8.0,if h.control == 6 { 0x404959u32 } else { 0x303643u32 })
+    Host.rect(s.w-56.0,14.0,36.0,36.0,8.0,if h.control == 6 { HOVER } else { BUTTON })
     for a in [-1.0f64,1.0f64] {
         for b in [-1.0f64,1.0f64] {
             let u = s.w-38.0+a*7.0
@@ -205,7 +218,7 @@ fn footer(s: App, h: Hit) needs { Host } {
     Host.rect(0.0,s.h-FOOT,s.w,1.0,0.0,EDGE)
     label(20.0,y,192.0,12.5,600,TEXT,"${s.graph.nodes.len()} nodes    /    ${s.graph.links.len()} links")
     let msg = read_text(0,2)
-    if msg != "" { label(198.0,y,s.w-350.0,13.0,500,0xffac89,msg) }
+    if msg != "" { label(198.0,y,s.w-350.0,13.0,500,WARNING,msg) }
     else { label(198.0,y,s.w-350.0,12.5,450,DIM,hint(s,h)) }
     let percent = (s.scale*100.0+0.5).to_u64()
     label(s.w-93.0,y,48.0,12.5,600,if h.control == 8 { ACCENT } else { TEXT },"${percent}%")
@@ -225,7 +238,7 @@ fn render(s: App) needs { Host } {
     else { Host.cursor(0) }
     Host.begin()
     Host.rect(0.0,0.0,s.w,s.h,0.0,BG)
-    Host.grid(s.origin.x,s.origin.y,most(12.0,22.0*s.scale))
+    Host.grid(s.origin.x,s.origin.y,most(12.0,22.0*s.scale),GRID)
     if s.graph.nodes.len() == 0 {
         let x = s.w*0.5-152.0
         let y = s.h*0.5

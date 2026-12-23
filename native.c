@@ -343,8 +343,8 @@ void rubrum_text(double x,double center,double w,double size,uint32_t weight,uin
     int h; pango_layout_get_pixel_size(layout,NULL,&h);
     cairo_move_to(cr,x,center-h*.5); pango_cairo_show_layout(cr,layout);
 }
-void rubrum_grid(double x,double y,double gap) {
-    color(0x30343d);
+void rubrum_grid(double x,double y,double gap,uint32_t c) {
+    color(c);
     for(double u=fmod(x,gap);u<width;u+=gap)
         for(double v=fmod(y,gap);v<height;v+=gap)
             cairo_rectangle(cr,round(u),round(v),1.6,1.6);
