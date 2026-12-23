@@ -8,19 +8,41 @@ Rubrum is a native Linux patchbay for PipeWire, written in [Blood](https://githu
 
 Use a 64-bit Linux desktop with Wayland or X11, a Vulkan driver, and a running PipeWire server. Rubrum follows `PIPEWIRE_REMOTE` and reconnects if the server restarts.
 
+### Nix and NixOS
+
+Run Rubrum directly from GitHub with flakes enabled on x86-64 or ARM64 Linux.
+
+```sh
+nix run github:contagnas/rubrum
+```
+
+To install it with NixOS or Home Manager, add this input to your flake.
+
+```nix
+inputs.rubrum = {
+  url = "github:contagnas/rubrum";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+In a module that receives `inputs` and `pkgs`, add the default package to `home.packages` or `environment.systemPackages`.
+
+```nix
+home.packages = [
+  inputs.rubrum.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+The package installs the `rubrum` command and a desktop launcher. Run `nix flake update rubrum` in your configuration directory to update its pinned revision.
+
+### Building from a checkout
+
 ```sh
 git clone https://github.com/contagnas/rubrum.git
 cd rubrum
 ```
 
-### NixOS
-
-With `nix-ld` enabled and `nixpkgs` on the Nix search path, the shell supplies the compiler and libraries and prepares the pinned Blood UI sources.
-
-```sh
-nix-shell --run 'blood build --release -o rubrum'
-./rubrum
-```
+With Nix, use `nix build` to produce `./result/bin/rubrum` or `nix develop` to enter the development shell. Both use the pinned Blood toolchain and UI sources. The existing `nix-shell` workflow also works with `nixpkgs` on the Nix search path.
 
 ### Other Linux distributions
 
