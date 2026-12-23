@@ -28,6 +28,14 @@ fn input(e: ui.engine.HostEvent) -> Option<Event> {
     }
 }
 
+test "native input converts fixed point coordinates, secondary clicks and wheel direction" {
+    let e = ui.engine.HostEvent { kind: 100, mods: 0, a: 168, b: 320, t_ns: 0 }
+    assert input(e) is .Some(click) && click.kind == 4 && click.delta == 3.0 && click.x == 10.5 && click.y == 20.0
+    e.kind = 6
+    e.b = 384
+    assert input(e) is .Some(wheel) && wheel.kind == 6 && wheel.delta == -1.0
+}
+
 fn run() -> u8 needs { ui.WindowHost, pipewire.Pw, std.Unsafe, std.sys.Stdio } {
     let w = ui.Window.open(1220.0,800.0,"Rubrum — PipeWire Patchbay",.Dark,
         .Standard { min_w_pt: 760.0, min_h_pt: 420.0 })

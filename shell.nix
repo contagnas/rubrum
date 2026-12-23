@@ -37,6 +37,9 @@ let
   };
 in pkgs.mkShell {
   shellHook = "bash ./prepare-ui ${uiSource}";
+  # Blood 0.0.19's native debug runner fails to link tests in the PipeWire
+  # package. Prefer the VM for unit tests. --release still runs natively.
+  BLOOD_TEST_VM = "1";
   BLOOD_CC = "${pkgs.clang}/bin/clang";
   NIX_CFLAGS_COMPILE = "-I${pkgs.freetype.dev}/include/freetype2 -I${pkgs.harfbuzz.dev}/include/harfbuzz";
   NIX_LDFLAGS = "-L${pkgs.lib.getLib pkgs.pipewire}/lib";

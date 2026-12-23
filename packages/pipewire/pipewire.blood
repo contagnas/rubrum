@@ -260,6 +260,17 @@ pub fn Server.lookup(p: Server, handle: u32, kind: Kind) -> Option<u64> {
     }
     .None
 }
+
+test "lookup ignores a recycled global ID and a handle of the wrong kind" {
+    let server = Server.new()
+    server.objects.push(Object { id: 5, handle: 10, kind: .Output })
+    assert server.lookup(10,.Output) is .Some(0)
+    assert server.lookup(10,.Input) is .None
+    server.objects[0] = Object { id: 5, handle: 11, kind: .Output }
+    assert server.lookup(10,.Output) is .None
+    assert server.lookup(11,.Output) is .Some(0)
+}
+
 fn link_props(a: Object,b: Object) -> u64 needs { Pw } {
     let args = "object.linger=true link.output.node=${a.owner} link.output.port=${a.id} link.input.node=${b.owner} link.input.port=${b.id}"
     provide { std.mem.Arena } {

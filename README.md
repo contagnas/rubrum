@@ -65,9 +65,14 @@ Rubrum is a [Blood workspace](workspace.blood). Its packages have separate manif
 ```sh
 blood check
 blood lint app/ packages/
-blood test
+blood test --engine vm
+blood test --release
 ```
 
-Unit tests need no display or audio server. After building `./rubrum`, run `./smoke.sh` to test stereo routing and reconnection on a private X display and PipeWire server. It needs Xvfb, xdotool, timeout, a Vulkan driver that works under Xvfb (such as Lavapipe), and PipeWire’s CLI tools. On NixOS, run `nix-shell --arg withTests true --run ./smoke.sh`.
+Unit tests live in inline `test` blocks beside the functions they exercise. They need no display or audio server. To run tests related to one file, use `blood test --engine vm app/controls.blood`.
+
+Blood 0.0.19’s native debug runner hits a linker error involving `__blood_heap_allocs` in the PipeWire package. The Nix shell defaults to the VM for `blood test`. Use `blood test --release` for native execution.
+
+After building `./rubrum`, run `./smoke.sh` to test stereo routing and reconnection on a private X display and PipeWire server. It needs Xvfb, xdotool, timeout, a Vulkan driver that works under Xvfb (such as Lavapipe), and PipeWire’s CLI tools. On NixOS, run `nix-shell --arg withTests true --run ./smoke.sh`.
 
 Audio routing has also been tested under a nested Wayland compositor. MIDI and video still need end-to-end testing. Ports with unknown formats appear under **All**.

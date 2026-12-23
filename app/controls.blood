@@ -14,6 +14,19 @@ fn zoom(mut s: App, factor: f64, center: Point) {
     s.scale = z
 }
 
+test "fit and pointer zoom preserve the port under the cursor" {
+    let s = App { graph: example_graph(), w: 1200.0, h: 680.0 }
+    arrange(mut s.graph,true)
+    fit(mut s)
+    let a = jack(s.graph,s.graph.ports[0])
+    let p = Point { x: s.origin.x+s.scale*a.x, y: s.origin.y+s.scale*a.y }
+    s.mouse = p
+    assert hit(s).port == 11
+    zoom(mut s,1.25,p)
+    assert distance2(a,world(s)) < 0.0001
+    assert hit(s).port == 11
+}
+
 @derive(Copy)
 struct Curve { a: Point, b: Point, bend: f64 }
 fn cable(a: Point, b: Point) -> Curve {
@@ -47,6 +60,17 @@ fn near_curve(p: Point, c: Curve, radius: f64) -> bool {
         a = b
     }
     false
+}
+
+test "a cable can be selected and self-links route above the device" {
+    let a = Point { x: 150.0, y: 150.0 }
+    let b = Point { x: 400.0, y: 340.0 }
+    let c = cable(a,b)
+    assert near_curve(sample(c,0.5),c,5.0)
+    assert !near_curve(Point {},c,5.0)
+    let reverse = path(b,a,60.0)
+    assert reverse.len() == 3
+    assert reverse[1].a.y < 60.0
 }
 
 @derive(Copy)
@@ -128,6 +152,24 @@ fn plan(g: Graph, a: u32, b: u32) -> Edit {
     if g.ports[i].media != g.ports[j].media && g.ports[i].media != 4 && g.ports[j].media != 4 { return .WrongFormat }
     .Add { output: g.ports[src].handle, input: g.ports[dst].handle }
 }
+
+test "plan accepts clicks in either order and unpatches exactly one existing link" {
+    let g = example_graph()
+    assert plan(g,21,11) == Edit.Add { output: 11, input: 21 }
+    assert plan(g,11,21) == plan(g,21,11)
+    append_link(mut g,0,2,100)
+    assert plan(g,11,21) == Edit.Remove(100)
+    assert plan(g,21,12) == Edit.Add { output: 12, input: 21 }
+}
+
+test "reject stale handles, incompatible media and two outputs" {
+    let g = example_graph()
+    assert plan(g,1,21) == Edit.Missing
+    assert plan(g,11,12) == Edit.WrongDirection
+    g.ports[2].media = 2
+    assert plan(g,21,11) == Edit.WrongFormat
+}
+
 fn patch(mut s: App, other: u32) needs { pipewire.Pw } {
     let action = plan(s.graph,s.selected,other)
     cancel(mut s)
