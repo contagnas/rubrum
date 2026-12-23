@@ -1,0 +1,10 @@
+#!/bin/sh
+# Blood uses this driver for both the native bridge and final linking.
+set -eu
+flags=$(pkg-config --cflags gtk4 libpipewire-0.3)
+case " $* " in
+  *" -c "*|*" -E "*|*" -fsyntax-only "*) ;;
+  *) flags="$flags $(pkg-config --libs-only-L gtk4 libpipewire-0.3)" ;;
+esac
+# pkg-config supplies individual compiler flags.
+exec clang $flags "$@"

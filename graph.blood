@@ -1,0 +1,247 @@
+namespace rubrum
+
+@derive(Copy)
+struct Point { x: f64 = 0.0, y: f64 = 0.0 }
+
+struct Node {
+    handle: u32
+    id: u32
+    label: str
+    role: str
+    media: u32 = 0
+    pos: Point = Point {}
+    inputs: u64 = 0
+    outputs: u64 = 0
+    placed: bool = false
+    sending: bool = false
+    receiving: bool = false
+}
+
+struct Port {
+    handle: u32
+    id: u32
+    node: u64
+    row: u64
+    output: bool
+    media: u32
+    label: str
+    linked: bool = false
+}
+
+@derive(Copy)
+struct Link { handle: u32, src: u64, dst: u64 }
+
+struct Graph {
+    nodes: Vec<Node> = []
+    ports: Vec<Port> = []
+    links: Vec<Link> = []
+}
+struct App {
+    graph: Graph = Graph {}
+    filter: u32 = 0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    scale: f64 = 1.0
+    origin: Point = Point {}
+    mouse: Point = Point {}
+    start: Point = Point {}
+    drag: u32 = 0
+    moving: u32 = 0
+    selected: u32 = 0
+    wire: u32 = 0
+    first_fit: bool = true
+    message: str = ""
+}
+const ROW: f64 = 30.0
+const TOP: f64 = 64.0
+const FOOT: f64 = 40.0
+
+fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn bound(x: f64, lo: f64, hi: f64) -> f64 { least(hi, most(lo, x)) }
+fn width(n: Node) -> f64 { if n.inputs > 0 && n.outputs > 0 { 328.0 } else { 262.0 } }
+fn height(n: Node) -> f64 { 68.0 + ROW * most(n.inputs.to_f64(), n.outputs.to_f64()) }
+fn jack(g: Graph, p: Port) -> Point {
+    let n = g.nodes[p.node]
+    Point { x: n.pos.x + (if p.output { width(n) } else { 0.0 }), y: n.pos.y + 74.0 + ROW * p.row.to_f64() }
+}
+fn world(s: App) -> Point {
+    Point { x: (s.mouse.x - s.origin.x) / s.scale, y: (s.mouse.y - s.origin.y) / s.scale }
+}
+fn media_type(dsp: str) -> u32 {
+    if dsp.contains("midi") || dsp.contains("MIDI") || dsp.contains("control") { return 2u32 }
+    if dsp.contains("video") { return 3u32 }
+    if dsp.contains("audio") { return 1u32 }
+    4u32
+}
+fn port_index(g: Graph, handle: u32) -> Option<u64> {
+    for i in 0..g.ports.len() { if g.ports[i].handle == handle { return .Some(i) } }
+    .None
+}
+fn append_link(mut g: Graph, src: u64, dst: u64, handle: u32) {
+    g.links.push(Link { src, dst, handle })
+    g.ports[src].linked = true
+    g.ports[dst].linked = true
+    let node = g.ports[src].node
+    g.nodes[node].sending = true
+    let receiver = g.ports[dst].node
+    g.nodes[receiver].receiving = true
+}
+
+// Resolve registry ids in three passes. Handles outlive a snapshot but are
+// never reused, so moving nodes survives hotplug without targeting stale ids.
+fn snapshot(old: Graph, filter: u32) -> Graph needs { Host } {
+    let g = Graph {}
+    let ids = Map.new<u32, u64>()
+    let ports = Map.new<u32, u64>()
+    let count = Host.count().to_u64()
+    for j in 0..count {
+        let i = j.to_u32()
+        let kind = Host.prop(i, 0)
+        if kind != 2 && kind != 3 { continue }
+        let media = media_type(read_text(i, 1))
+        if filter != 0 && media != filter { continue }
+        let owner = Host.prop(i, 2)
+        if !ids.contains(owner) {
+            let found = for k in 0..count {
+                let ix = k.to_u32()
+                if Host.prop(ix, 0) != 1 || Host.prop(ix, 1) != owner { continue }
+                let handle = Host.prop(ix, 4)
+                let n = Node { handle, id: owner, label: read_text(ix, 0), role: read_text(ix, 1), media }
+                for prev in old.nodes {
+                    if prev.handle == handle { n.pos = prev.pos; n.placed = true; break }
+                }
+                ids.insert(owner, g.nodes.len())
+                g.nodes.push(move n)
+                break true
+            } else { false }
+            if !found { continue }
+        }
+        let node = ids.get(owner) ?? continue
+        let output = kind == 3
+        let row = if output { g.nodes[node].outputs } else { g.nodes[node].inputs }
+        if output { g.nodes[node].outputs += 1 } else { g.nodes[node].inputs += 1 }
+        let id = Host.prop(i, 1)
+        ports.insert(id, g.ports.len())
+        g.ports.push(Port { id, handle: Host.prop(i, 4), node, row, output, media, label: read_text(i, 0) })
+    }
+    for j in 0..count {
+        let i = j.to_u32()
+        if Host.prop(i, 0) != 4 { continue }
+        let src = ports.get(Host.prop(i, 2)) ?? continue
+        let dst = ports.get(Host.prop(i, 3)) ?? continue
+        append_link(mut g, src, dst, Host.prop(i, 4))
+    }
+    move g
+}
+
+// Prefer adjacent columns for directly connected ports. Put a source
+// feeding a processor to its left, and a direct playback stream beside it.
+fn lane(g: Graph, i: u64, middle: bool) -> u64 {
+    let n = g.nodes[i]
+    if n.receiving && n.sending { return 1 }
+    if n.receiving { return 2 }
+    if n.sending {
+        if !middle { return 0 }
+        for l in g.links {
+            if g.ports[l.src].node == i && g.nodes[g.ports[l.dst].node].sending { return 0 }
+        }
+        return 1
+    }
+    if n.inputs == 0 || n.role.contains("Source") { return 0 }
+    if n.outputs == 0 || n.role.contains("Sink") { return 2 }
+    // Idle duplex nodes can go on either side.
+    let left = 0.0
+    let right = 0.0
+    for other in g.nodes {
+        if !other.placed { continue }
+        if other.pos.x < 400.0 { left += height(other) } else if other.pos.x > 500.0 { right += height(other) }
+    }
+    if left <= right { 0u64 } else { 2u64 }
+}
+fn arrange(mut g: Graph, reset: bool) {
+    let fresh = reset || !(for n in g.nodes { if n.placed { break true } } else { false })
+    if reset { for n in mut g.nodes { n.placed = false } }
+    let middle = for n in g.nodes { if n.receiving && n.sending { break true } } else { false }
+    // Order processors, direct streams, sinks, then idle devices.
+    for pass in 0..4u64 {
+        for i in 0..g.nodes.len() {
+            if g.nodes[i].placed { continue }
+            let sends = g.nodes[i].sending
+            let receives = g.nodes[i].receiving
+            let phase = if sends && receives { 0u64 } else if sends { 1u64 }
+                else if receives { 2u64 } else { 3u64 }
+            if pass != phase { continue }
+            let col = lane(g,i,middle)
+            let x = if col == 2 && !middle { 592.0 } else { col.to_f64() * 440.0 }
+            let w = width(g.nodes[i])
+            let h = height(g.nodes[i])
+            let y = 0.0
+            if receives && !sends {
+                let best = 0.0
+                let linked = false
+                for link in g.links {
+                    if g.ports[link.dst].node == i {
+                        let src = g.ports[link.src].node
+                        if g.nodes[src].placed && (!linked || g.nodes[src].pos.y < best) {
+                            best = g.nodes[src].pos.y
+                            linked = true
+                        }
+                    }
+                }
+                y = best
+            }
+            loop {
+                let before = y
+                for n in g.nodes {
+                    if !n.placed || n.pos.x >= x + w + 32.0 || n.pos.x + width(n) + 32.0 <= x { continue }
+                    if n.pos.y < y + h + 38.0 && n.pos.y + height(n) + 38.0 > y {
+                        y = n.pos.y + height(n) + 38.0
+                    }
+                }
+                if y == before { break }
+            }
+            g.nodes[i].pos = Point { x, y }
+            g.nodes[i].placed = true
+        }
+    }
+    // Center shorter columns when fitting a new graph. Do not shift any
+    // user-positioned card on a registry change.
+    if fresh {
+        let bottoms: [f64; 3] = [0.0; 3]
+        for n in g.nodes {
+            let col = if n.pos.x == 0.0 { 0u64 } else if n.pos.x == 440.0 { 1u64 } else { 2u64 }
+            bottoms[col] = most(bottoms[col], n.pos.y + height(n))
+        }
+        let total = most(bottoms[0],most(bottoms[1],bottoms[2]))
+        for n in mut g.nodes {
+            let col = if n.pos.x == 0.0 { 0u64 } else if n.pos.x == 440.0 { 1u64 } else { 2u64 }
+            n.pos.y += (total-bottoms[col])*0.5
+        }
+    }
+}
+fn fit(mut s: App) {
+    if s.w < 1.0 || s.h < 1.0 || s.graph.nodes.len() == 0 { return }
+    let lo = s.graph.nodes[0].pos
+    let hi = lo
+    for n in s.graph.nodes {
+        lo.x = least(lo.x, n.pos.x)
+        lo.y = least(lo.y, n.pos.y)
+        hi.x = most(hi.x, n.pos.x + width(n))
+        hi.y = most(hi.y, n.pos.y + height(n))
+    }
+    let a = (s.w - 92.0) / (hi.x - lo.x)
+    let b = (s.h - TOP - FOOT - 74.0) / (hi.y - lo.y)
+    s.scale = bound(least(a,b), 0.08, 1.15)
+    s.origin = Point { x: (s.w - (lo.x + hi.x) * s.scale) / 2.0, y: (s.h + TOP - FOOT - (lo.y + hi.y) * s.scale) / 2.0 }
+    s.first_fit = false
+}
+fn refresh(mut s: App) needs { Host } {
+    let g = snapshot(s.graph, s.filter)
+    arrange(mut g, false)
+    s.graph = move g
+    if s.graph.nodes.len() == 0 { s.first_fit = true }
+    if s.first_fit { fit(mut s) }
+    if port_index(s.graph, s.selected) is .None { s.selected = 0 }
+    if !(for link in s.graph.links { if link.handle == s.wire { break true } } else { false }) { s.wire = 0 }
+}

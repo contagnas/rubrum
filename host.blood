@@ -1,0 +1,27 @@
+namespace rubrum
+
+extern service Host {
+    fn open() -> u32 = "rubrum_open"
+    fn next() -> u32 = "rubrum_next"
+    fn input(key: u32) -> f64 = "rubrum_input"
+    fn cursor(shape: u32) = "rubrum_cursor"
+    fn online() -> u32 = "rubrum_online"
+    fn count() -> u32 = "rubrum_count"
+    fn prop(i: u32, key: u32) -> u32 = "rubrum_prop"
+    fn string(i: u32, key: u32, mut buf: [u8]) -> u64 = "rubrum_string"
+    fn edit(output: u32, input: u32, link: u32) = "rubrum_edit"
+    fn begin() = "rubrum_begin"
+    fn end() = "rubrum_end"
+    fn transform(x: f64, y: f64, scale: f64) = "rubrum_transform"
+    fn grid(x: f64, y: f64, gap: f64) = "rubrum_grid"
+    fn rect(x: f64, y: f64, w: f64, h: f64, r: f64, color: u32) = "rubrum_rect"
+    fn line(x: f64, y: f64, a: f64, b: f64, weight: f64, color: u32) = "rubrum_line"
+    fn wire(x: f64, y: f64, a: f64, b: f64, bend: f64, weight: f64, color: u32) = "rubrum_wire"
+    fn text(x: f64, y: f64, width: f64, size: f64, weight: u32, color: u32, s: [u8]) = "rubrum_text"
+}
+
+fn read_text(i: u32, key: u32) -> str needs { Host } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = Host.string(i, key, mut buf[0..512])
+    std.bytes.to_str(buf[0..n]) ?? ""
+}

@@ -1,0 +1,15 @@
+namespace rubrum
+
+pub fn main() -> u8 {
+    provide { Host } {
+        if Host.open() == 0 { return 1u8 }
+        let s = App {}
+        loop {
+            let ev = Host.next()
+            if ev == 0 { break }
+            handle(mut s,ev)
+            render(s)
+        }
+        0u8
+    }
+}

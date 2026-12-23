@@ -1,0 +1,238 @@
+namespace rubrum
+
+const BG: u32 = 0x14171e
+const BAR: u32 = 0x1d2029
+const TEXT: u32 = 0xf3f5fa
+const DIM: u32 = 0xa6afc1
+const EDGE: u32 = 0x393f4c
+const ACCENT: u32 = 0x5fe1bd
+
+fn tint(media: u32) -> u32 {
+    if media == 1 { return ACCENT }
+    if media == 2 { return 0xc199ff }
+    if media == 3 { return 0xffb663 }
+    0x83b8ff
+}
+fn shade(media: u32) -> u32 {
+    if media == 1 { return 0x233f3f }
+    if media == 2 { return 0x3d3053 }
+    if media == 3 { return 0x503a29 }
+    0x283c54
+}
+fn label(x: f64, y: f64, w: f64, size: f64, weight: u32, color: u32, value: str) needs { Host } {
+    Host.text(x,y,w,size,weight,color,std.bytes.of_str(value).view_of())
+}
+fn dot(x: f64, y: f64, r: f64, color: u32) needs { Host } {
+    Host.rect(x-r,y-r,r*2.0,r*2.0,r,color)
+}
+fn icon(x: f64, y: f64, n: Node) needs { Host } {
+    let c = tint(n.media)
+    Host.rect(x-16.0,y-16.0,32.0,32.0,8.0,shade(n.media))
+    if n.media == 2 {
+        for i in 0..4u64 {
+            let a = x-8.0+i.to_f64()*5.0
+            Host.rect(a,y-7.0,3.6,14.0,0.8,c)
+            if i != 2 { Host.rect(a+2.7,y-7.0,3.0,8.0,0.4,shade(n.media)) }
+        }
+    } else if n.role.contains("Sink") || n.outputs == 0 {
+        Host.rect(x-8.0,y-9.0,16.0,18.0,3.0,c)
+        dot(x,y-5.0,1.5,shade(n.media))
+        dot(x,y+2.4,4.8,shade(n.media))
+        dot(x,y+2.4,2.4,c)
+    } else if n.role.contains("Source") {
+        Host.rect(x-3.5,y-10.0,7.0,12.0,3.5,c)
+        Host.rect(x-7.0,y-3.0,14.0,9.0,4.5,c)
+        Host.rect(x-5.4,y-4.0,10.8,8.3,4.0,shade(n.media))
+        Host.rect(x-3.5,y-6.0,7.0,8.0,3.5,c)
+        Host.line(x,y+6.0,x,y+9.0,1.8,c)
+        Host.line(x-3.0,y+9.0,x+3.0,y+9.0,1.8,c)
+    } else {
+        let bars: [f64; 5] = [2.5,6.0,9.0,4.0,6.0]
+        for i in 0..5u64 {
+            let u = x-8.0+i.to_f64()*4.0
+            Host.line(u,y-bars[i],u,y+bars[i],2.0,c)
+        }
+    }
+}
+fn role(n: Node) -> str {
+    if n.media == 2 { return "MIDI" }
+    if n.media == 3 { return "Video" }
+    if n.role.contains("Sink") { return "Playback" }
+    if n.role.contains("Source") { return "Capture" }
+    if n.inputs == 0 { return "Output" }
+    if n.outputs == 0 { return "Input" }
+    "Duplex"
+}
+fn node(g: Graph, i: u64, h: Hit, s: App) needs { Host } {
+    let n = g.nodes[i]
+    let x = n.pos.x
+    let y = n.pos.y
+    let w = width(n)
+    let high = height(n)
+    let accent = tint(n.media)
+    let hovering = h.node == n.handle || n.handle == s.moving
+    let edge = if hovering { accent } else { 0x484e5eu32 }
+    Host.rect(x-1.0,y+4.0,w+2.0,high,14.0,0x0e1016)
+    Host.rect(x,y,w,high,12.0,edge)
+    Host.rect(x+1.0,y+1.0,w-2.0,high-2.0,11.0,0x222631)
+    Host.rect(x+1.0,y+1.0,w-2.0,51.0,11.0,0x2a2e3a)
+    Host.rect(x+1.0,y+40.0,w-2.0,12.0,0.0,0x2a2e3a)
+    Host.rect(x+1.0,y+52.0,w-2.0,1.0,0.0,EDGE)
+    icon(x+30.0,y+26.0,n)
+    label(x+56.0,y+18.0,w-83.0,14.5,650,TEXT,n.label)
+    label(x+56.0,y+36.0,w-83.0,11.5,500,DIM,"${role(n)}   ·   #${n.id}")
+    for k in 0..3u64 {
+        dot(x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,0x737b8e)
+        dot(x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,0x737b8e)
+    }
+    let single = n.inputs == 0 || n.outputs == 0
+    let span = if single { w } else { w*0.5 }
+    for port in g.ports {
+        if port.node != i { continue }
+        let j = jack(g,port)
+        let c = tint(port.media)
+        let hot = port.handle == h.port || port.handle == s.selected
+        let left = if port.output { x+w-span } else { x }
+        if hot { Host.rect(left+4.0,j.y-13.0,span-8.0,26.0,6.0,shade(port.media)) }
+        let tx = if port.output && !single { left+5.0 } else { left+18.0 }
+        label(tx,j.y,span-28.0,13.0,500,if hot { c } else { 0xe0e5efu32 },port.label)
+        if port.output {
+            Host.line(x+w-21.0,j.y-3.0,x+w-18.0,j.y,1.6,DIM)
+            Host.line(x+w-21.0,j.y+3.0,x+w-18.0,j.y,1.6,DIM)
+        }
+        dot(j.x,j.y,8.5,BG)
+        dot(j.x,j.y,if hot { 7.5 } else { 6.0 },c)
+        if !port.linked && !hot { dot(j.x,j.y,3.9,0x1a1d26) }
+        if hot { dot(j.x,j.y,3.7,TEXT) }
+    }
+}
+fn draw_cable(curves: Vec<Curve>, c: u32, selected: bool) needs { Host } {
+    for segment in curves {
+        Host.wire(segment.a.x,segment.a.y,segment.b.x,segment.b.y,segment.bend,if selected { 9.0 } else { 6.0 },BG)
+    }
+    for seg in curves {
+        Host.wire(seg.a.x,seg.a.y,seg.b.x,seg.b.y,seg.bend,if selected { 5.0 } else { 2.8 },if selected { TEXT } else { c })
+    }
+}
+fn draw_graph(s: App, h: Hit) needs { Host } {
+    Host.transform(s.origin.x,s.origin.y,s.scale)
+    let g = s.graph
+    // Draw emphasized wires last so they remain traceable through crossings.
+    for pass in 0..2u64 {
+        for link in g.links {
+            let a = g.ports[link.src].handle
+            let b = g.ports[link.dst].handle
+            let hot = link.handle == s.wire || link.handle == h.wire ||
+                a == h.port || b == h.port || a == s.selected || b == s.selected
+            if hot == (pass == 1) { draw_cable(link_path(g,link),tint(g.ports[link.src].media),hot) }
+        }
+    }
+    for i in 0..g.nodes.len() {
+        node(g,i,h,s)
+    }
+    if port_index(g,s.selected) is .Some(ix) {
+        let p = g.ports[ix]
+        let a = jack(g,p)
+        let b = world(s)
+        if p.output { draw_cable([cable(a,b)],tint(p.media),false) }
+        else { draw_cable([cable(b,a)],tint(p.media),false) }
+    }
+    Host.transform(0.0,0.0,1.0)
+}
+fn header(s: App, h: Hit, online: bool) needs { Host } {
+    Host.rect(0.0,0.0,s.w,TOP,0.0,BAR)
+    Host.rect(0.0,TOP-1.0,s.w,1.0,0.0,EDGE)
+    Host.rect(20.0,16.0,32.0,32.0,9.0,ACCENT)
+    Host.wire(27.0,38.0,45.0,26.0,11.0,2.8,BG)
+    dot(27.0,38.0,3.1,BG)
+    dot(45.0,26.0,3.1,BG)
+    label(63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")
+    if s.w > 815.0 {
+        Host.rect(180.0,21.0,1.0,22.0,0.0,EDGE)
+        dot(200.0,32.0,4.0,if online { ACCENT } else { 0xffae69u32 })
+        label(212.0,32.0,100.0,13.0,500,DIM,if online { "PipeWire" } else { "Offline" })
+    }
+    let x = s.w-502.0
+    Host.rect(x-3.0,12.0,318.0,40.0,10.0,BG)
+    let names: [str; 4] = ["All", "Audio", "MIDI", "Video"]
+    for i in 0..4u64 {
+        let a = x+i.to_f64()*78.0
+        let k = i.to_u32()
+        if k == s.filter || h.control == k+1 {
+            Host.rect(a,15.0,78.0,34.0,7.0,if k == s.filter { 0x373e4eu32 } else { 0x272c36u32 })
+        }
+        if i != 0 { dot(a+15.0,32.0,3.5,tint(k)) }
+        label(a+(if i == 0 { 30.0 } else { 26.0 }),32.0,50.0,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
+    }
+    let left = s.w-170.0
+    Host.rect(left,14.0,106.0,36.0,8.0,if h.control == 5 { 0x404959u32 } else { 0x303643u32 })
+    for i in 0..2u64 {
+        for j in 0..2u64 {
+            Host.rect(left+14.0+i.to_f64()*8.0,25.0+j.to_f64()*8.0,6.0,6.0,1.5,TEXT)
+        }
+    }
+    label(left+37.0,32.0,66.0,13.0,600,TEXT,"Arrange")
+    Host.rect(s.w-56.0,14.0,36.0,36.0,8.0,if h.control == 6 { 0x404959u32 } else { 0x303643u32 })
+    for a in [-1.0f64,1.0f64] {
+        for b in [-1.0f64,1.0f64] {
+            let u = s.w-38.0+a*7.0
+            let v = 32.0+b*7.0
+            Host.line(u,v,u-a*4.0,v,1.8,TEXT)
+            Host.line(u,v,u,v-b*4.0,1.8,TEXT)
+        }
+    }
+}
+fn hint(s: App, h: Hit) -> str {
+    if s.message != "" { return s.message.clone() }
+    if s.selected != 0 { return "Choose the opposite port to toggle a link   ·   Esc cancels" }
+    if s.wire != 0 { return "Link selected   ·   Delete disconnects   ·   Esc cancels" }
+    if h.wire != 0 { return "Click to select   ·   Right-click to disconnect" }
+    if h.control == 5 { return "Arrange nodes automatically   ·   A" }
+    if h.control == 6 { return "Fit all nodes to window   ·   F" }
+    if h.control == 8 { return "Reset zoom to 100%" }
+    if port_index(s.graph,h.port) is .Some(i) {
+        let p = s.graph.ports[i]
+        return "${s.graph.nodes[p.node].label}  /  ${p.label}  ·  #${p.id}"
+    }
+    if h.node != 0 {
+        for n in s.graph.nodes { if n.handle == h.node { return "${n.label}  ·  Drag to move" } }
+    }
+    "Drag ports to patch   ·   Drag canvas to pan   ·   Scroll to zoom"
+}
+fn footer(s: App, h: Hit) needs { Host } {
+    let y = s.h-FOOT/2.0
+    Host.rect(0.0,s.h-FOOT,s.w,FOOT,0.0,BAR)
+    Host.rect(0.0,s.h-FOOT,s.w,1.0,0.0,EDGE)
+    label(20.0,y,192.0,12.5,600,TEXT,"${s.graph.nodes.len()} nodes    /    ${s.graph.links.len()} links")
+    let msg = read_text(0,2)
+    if msg != "" { label(198.0,y,s.w-350.0,13.0,500,0xffac89,msg) }
+    else { label(198.0,y,s.w-350.0,12.5,450,DIM,hint(s,h)) }
+    let percent = (s.scale*100.0+0.5).to_u64()
+    label(s.w-93.0,y,48.0,12.5,600,if h.control == 8 { ACCENT } else { TEXT },"${percent}%")
+    Host.line(s.w-123.0,y,s.w-113.0,y,1.8,if h.control == 7 { ACCENT } else { TEXT })
+    let c = if h.control == 9 { ACCENT } else { TEXT }
+    Host.line(s.w-39.0,y,s.w-29.0,y,1.8,c)
+    Host.line(s.w-34.0,y-5.0,s.w-34.0,y+5.0,1.8,c)
+}
+fn render(s: App) needs { Host } {
+    if s.w < 1.0 || s.h < 1.0 { return }
+    let h = hit(s)
+    let online = Host.online() == 1
+    if s.drag == 1 || s.drag == 2 { Host.cursor(3) }
+    else if h.port != 0 || h.control != 0 || h.wire != 0 { Host.cursor(1) }
+    else if s.selected != 0 { Host.cursor(4) }
+    else if h.node != 0 { Host.cursor(2) }
+    else { Host.cursor(0) }
+    Host.begin()
+    Host.rect(0.0,0.0,s.w,s.h,0.0,BG)
+    Host.grid(s.origin.x,s.origin.y,most(12.0,22.0*s.scale))
+    if s.graph.nodes.len() == 0 {
+        let x = s.w*0.5-152.0
+        let y = s.h*0.5
+        label(x,y,390.0,20.0,650,TEXT,if online { "No matching ports" } else { "Waiting for PipeWire" })
+        label(x,y+32.0,410.0,14.0,450,DIM,if online { "Try All or connect another device." } else { "Start the audio server. Rubrum retries automatically." })
+    } else { draw_graph(s,h) }
+    header(s,h,online)
+    footer(s,h)
+    Host.end()
+}
