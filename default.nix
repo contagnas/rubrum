@@ -80,6 +80,7 @@ in pkgs.stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 rubrum "$out/bin/rubrum"
+    install -Dm644 ${./rubrum.svg} "$out/share/icons/hicolor/scalable/apps/rubrum.svg"
     runHook postInstall
   '';
 
@@ -89,7 +90,7 @@ in pkgs.stdenv.mkDerivation {
       desktopName = "Rubrum";
       comment = "Route audio, MIDI and video with PipeWire";
       exec = "rubrum";
-      icon = "audio-card";
+      icon = "rubrum";
       categories = [ "AudioVideo" "Audio" "Mixer" ];
     })
   ];
