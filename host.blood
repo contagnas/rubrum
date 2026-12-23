@@ -1,27 +1,204 @@
 namespace rubrum
 
-extern service Host {
-    fn open() -> u32 = "rubrum_open"
-    fn next() -> u32 = "rubrum_next"
-    fn input(key: u32) -> f64 = "rubrum_input"
-    fn cursor(shape: u32) = "rubrum_cursor"
-    fn online() -> u32 = "rubrum_online"
-    fn count() -> u32 = "rubrum_count"
-    fn prop(i: u32, key: u32) -> u32 = "rubrum_prop"
-    fn string(i: u32, key: u32, mut buf: [u8]) -> u64 = "rubrum_string"
-    fn edit(output: u32, input: u32, link: u32) = "rubrum_edit"
-    fn begin() = "rubrum_begin"
-    fn end() = "rubrum_end"
-    fn transform(x: f64, y: f64, scale: f64) = "rubrum_transform"
-    fn grid(x: f64, y: f64, gap: f64, color: u32) = "rubrum_grid"
-    fn rect(x: f64, y: f64, w: f64, h: f64, r: f64, color: u32) = "rubrum_rect"
-    fn line(x: f64, y: f64, a: f64, b: f64, weight: f64, color: u32) = "rubrum_line"
-    fn wire(x: f64, y: f64, a: f64, b: f64, bend: f64, weight: f64, color: u32) = "rubrum_wire"
-    fn text(x: f64, y: f64, width: f64, size: f64, weight: u32, color: u32, s: [u8]) = "rubrum_text"
+// One GLib main context drives both GTK and PipeWire. The callbacks enqueue
+// plain values, so the libraries never retain a borrow of application state.
+@repr(C) @derive(Copy)
+struct Event {
+    kind: u32
+    id: u32 = 0
+    payload: u64 = 0
+    message: std.ffi.CStr = c""
+    x: f64 = 0.0
+    y: f64 = 0.0
+    delta: f64 = 0.0
+}
+extern service Glib {
+    fn queue() -> u64 = "g_queue_new"
+    fn release(q: u64) = "g_queue_free"
+    fn push(q: u64, data: u64) = "g_queue_push_tail"
+    fn pop(q: u64) -> u64 = "g_queue_pop_head"
+    fn dup(text: std.ffi.CStr) -> std.ffi.CStr = "g_strdup"
+    fn copy(e: Event, size: u64) -> u64 = "g_memdup2"
+    fn alloc(size: u64) -> u64 = "g_malloc0"
+    fn value_init(v: u64, ty: u64) -> u64 = "g_value_init"
+    fn value_int(v: u64, n: i32) = "g_value_set_int"
+    fn value_unset(v: u64) = "g_value_unset"
+    fn property(obj: u64, key: std.ffi.CStr, value: u64) = "g_object_set_property"
+    fn free(data: u64) = "g_free"
+    fn unref(obj: u64) = "g_object_unref"
+    fn iterate(ctx: u64, block: i32) -> i32 = "g_main_context_iteration"
+    fn watch(fd: i32, condition: u32, cb: u64, q: u64) -> u32 = "g_unix_fd_add"
+    fn timeout(ms: u32, cb: u64, q: u64) -> u32 = "g_timeout_add"
+    fn cancel(id: u32) -> i32 = "g_source_remove"
+    fn program(s: std.ffi.CStr) = "g_set_prgname"
+    fn name(s: std.ffi.CStr) = "g_set_application_name"
+    fn connect(obj: u64, signal: std.ffi.CStr, cb: u64, q: u64, destroy: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn set(obj: u64, key: std.ffi.CStr, value: u64) = "g_object_set_data"
+    fn get(obj: u64, key: std.ffi.CStr) -> u64 = "g_object_get_data"
 }
 
-fn read_text(i: u32, key: u32) -> str needs { Host } {
-    let buf: [u8; 512] = [0u8; 512]
-    let n = Host.string(i, key, mut buf[0..512])
-    std.bytes.to_str(buf[0..n]) ?? ""
+fn enqueue(q: u64, e: Event) needs { Glib } {
+    Glib.push(q,Glib.copy(e,std.mem.size_of<Event>()))
+}
+fn dequeue(q: u64) -> Option<Event> needs { Glib, std.Unsafe } {
+    let raw = Glib.pop(q)
+    if raw == 0 { return .None }
+    // Every entry is a copy made by enqueue. This thread owns it after pop.
+    let e = std.ffi.Ptr.from_raw<Event>(raw).read()
+    Glib.free(raw)
+    .Some(e)
+}
+
+extern service Gtk {
+    fn init() -> i32 = "gtk_init_check"
+    fn minor() -> u32 = "gtk_get_minor_version"
+    fn settings() -> u64 = "gtk_settings_get_default"
+    fn window() -> u64 = "gtk_window_new"
+    fn title(w: u64, name: std.ffi.CStr) = "gtk_window_set_title"
+    fn size(w: u64, x: i32, y: i32) = "gtk_window_set_default_size"
+    fn area() -> u64 = "gtk_drawing_area_new"
+    fn minimum(w: u64, x: i32, y: i32) = "gtk_widget_set_size_request"
+    fn child(w: u64, a: u64) = "gtk_window_set_child"
+    fn draw(area: u64, cb: u64, data: u64, destroy: u64) = "gtk_drawing_area_set_draw_func"
+    fn present(w: u64) = "gtk_window_present"
+    fn destroy(w: u64) = "gtk_window_destroy"
+    fn controller(w: u64, c: u64) = "gtk_widget_add_controller"
+    fn motion() -> u64 = "gtk_event_controller_motion_new"
+    fn clicks() -> u64 = "gtk_gesture_click_new"
+    fn buttons(g: u64, button: u32) = "gtk_gesture_single_set_button"
+    fn button(g: u64) -> u32 = "gtk_gesture_single_get_current_button"
+    fn scroll(flags: u32) -> u64 = "gtk_event_controller_scroll_new"
+    fn keys() -> u64 = "gtk_event_controller_key_new"
+    fn lower(k: u32) -> u32 = "gdk_keyval_to_lower"
+    fn cursor(area: u64, name: std.ffi.CStr) = "gtk_widget_set_cursor_from_name"
+    fn scale(area: u64) -> i32 = "gtk_widget_get_scale_factor"
+    fn redraw(area: u64) = "gtk_widget_queue_draw"
+    @c_symbol("rubrum_close") fn on_close() -> std.ffi.CFn<fn(u64,u64) -> i32>;
+    @c_symbol("rubrum_paint") fn on_paint() -> std.ffi.CFn<fn(u64,u64,i32,i32,u64)>;
+    @c_symbol("rubrum_resize") fn on_resize() -> std.ffi.CFn<fn(u64,i32,i32,u64)>;
+    @c_symbol("rubrum_motion") fn on_motion() -> std.ffi.CFn<fn(u64,f64,f64,u64)>;
+    @c_symbol("rubrum_press") fn on_press() -> std.ffi.CFn<fn(u64,i32,f64,f64,u64)>;
+    @c_symbol("rubrum_release") fn on_release() -> std.ffi.CFn<fn(u64,i32,f64,f64,u64)>;
+    @c_symbol("rubrum_scroll") fn on_scroll() -> std.ffi.CFn<fn(u64,f64,f64,u64) -> i32>;
+    @c_symbol("rubrum_key") fn on_key() -> std.ffi.CFn<fn(u64,u32,u32,u32,u64) -> i32>;
+}
+
+@c_fn("rubrum_close")
+pub fn on_close(_w: u64, q: u64) -> i32 needs { Glib } {
+    enqueue(q,Event { kind: 0 })
+    1
+}
+@c_fn("rubrum_paint")
+pub fn on_paint(area: u64, cr: u64, _w: i32, _h: i32, _data: u64) needs { Glib, Paint } {
+    let surface = Glib.get(area,c"rubrum-frame")
+    if surface != 0 { Paint.source(cr,surface,0.0,0.0); Paint.paint(cr) }
+}
+@c_fn("rubrum_resize")
+pub fn on_resize(_a: u64, w: i32, h: i32, q: u64) needs { Glib } {
+    enqueue(q,Event { kind: 1, x: w.to_f64(), y: h.to_f64() })
+}
+@c_fn("rubrum_motion")
+pub fn on_motion(_m: u64, x: f64, y: f64, q: u64) needs { Glib } {
+    enqueue(q,Event { kind: 3, x, y })
+}
+@c_fn("rubrum_press")
+pub fn on_press(g: u64, _n: i32, x: f64, y: f64, q: u64) needs { Glib, Gtk } {
+    enqueue(q,Event { kind: 4, x, y, delta: Gtk.button(g).to_f64() })
+}
+@c_fn("rubrum_release")
+pub fn on_release(g: u64, _n: i32, x: f64, y: f64, q: u64) needs { Glib, Gtk } {
+    enqueue(q,Event { kind: 5, x, y, delta: Gtk.button(g).to_f64() })
+}
+@c_fn("rubrum_scroll")
+pub fn on_scroll(_c: u64, _x: f64, y: f64, q: u64) -> i32 needs { Glib } {
+    enqueue(q,Event { kind: 6, delta: y })
+    1
+}
+@c_fn("rubrum_key")
+pub fn on_key(_c: u64, key: u32, _code: u32, mods: u32, q: u64) -> i32 needs { Glib, Gtk } {
+    let k = Gtk.lower(key)
+    let ev: u32 = match k {
+        113 if (mods & 4u32) != 0 => 0
+        0xff1b => 7
+        0xffff | 0xff08 => 8
+        102 | 48 => 9
+        97 => 10
+        43 | 61 => 11
+        45 => 12
+        _ => return 0
+    }
+    enqueue(q,Event { kind: ev })
+    1
+}
+fn cursor_name(k: u32) -> std.ffi.CStr {
+    match k { 1 => c"pointer", 2 => c"grab", 3 => c"grabbing", 4 => c"crosshair", _ => c"default" }
+}
+@derive(Copy)
+struct Window {
+    win: u64, area: u64, font: u64
+    image: u64 = 0, width: i32 = 0, height: i32 = 0, scale: i32 = 0
+}
+fn open_window(q: u64) -> Window needs { Gtk, Glib, Paint } {
+    // GValue is a GType and two data slots. GObject converts G_TYPE_INT
+    // to the enum introduced in GTK 4.20 or the older boolean property.
+    let value = Glib.alloc(3*std.mem.size_of<u64>())
+    let _ = Glib.value_init(value,24)
+    if Gtk.minor() >= 20 {
+        Glib.value_int(value,2)
+        Glib.property(Gtk.settings(),c"gtk-interface-color-scheme",value)
+    } else {
+        Glib.value_int(value,1)
+        Glib.property(Gtk.settings(),c"gtk-application-prefer-dark-theme",value)
+    }
+    Glib.value_unset(value)
+    Glib.free(value)
+    let win = Gtk.window()
+    Gtk.title(win,c"Rubrum — PipeWire Patchbay")
+    Gtk.size(win,1220,800)
+    let area = Gtk.area()
+    Gtk.minimum(area,760,420)
+    Gtk.child(win,area)
+    Gtk.draw(area,Gtk.on_paint().raw(),0,0)
+    let _ = Glib.connect(area,c"resize",Gtk.on_resize().raw(),q,0,0)
+    let _ = Glib.connect(win,c"close-request",Gtk.on_close().raw(),q,0,0)
+    let m = Gtk.motion()
+    let _ = Glib.connect(m,c"motion",Gtk.on_motion().raw(),q,0,0)
+    Gtk.controller(area,m)
+    let g = Gtk.clicks()
+    Gtk.buttons(g,0)
+    let _ = Glib.connect(g,c"pressed",Gtk.on_press().raw(),q,0,0)
+    let _ = Glib.connect(g,c"released",Gtk.on_release().raw(),q,0,0)
+    Gtk.controller(area,g)
+    let scroll = Gtk.scroll(1)
+    let _ = Glib.connect(scroll,c"scroll",Gtk.on_scroll().raw(),q,0,0)
+    Gtk.controller(area,scroll)
+    let keys = Gtk.keys()
+    let _ = Glib.connect(keys,c"key-pressed",Gtk.on_key().raw(),q,0,0)
+    Gtk.controller(win,keys)
+    Gtk.present(win)
+    Window { win, area, font: Paint.font(c"Inter,Adwaita Sans,Cantarell,Sans") }
+}
+fn redraw(mut win: Window, s: App) needs { Gtk, Glib, Paint } {
+    if s.w < 1.0 || s.h < 1.0 { return }
+    let scale = Gtk.scale(win.area)
+    let width = s.w.to_i32()*scale
+    let height = s.h.to_i32()*scale
+    if width != win.width || height != win.height || scale != win.scale {
+        if win.image != 0 { Paint.release(win.image) }
+        win.image = Paint.image(1,width,height)
+        win.width = width
+        win.height = height
+        win.scale = scale
+        Paint.scale_image(win.image,scale.to_f64(),scale.to_f64())
+        Glib.set(win.area,c"rubrum-frame",win.image)
+    }
+    let cr = Paint.create(win.image)
+    Paint.cap(cr,1)
+    let layout = Paint.layout(cr)
+    Paint.single(layout,1)
+    Paint.ellipsis(layout,3)
+    render(s,Canvas { cr, layout, font: win.font, w: s.w, h: s.h },win.area)
+    Glib.unref(layout)
+    Paint.destroy(cr)
+    Gtk.redraw(win.area)
 }

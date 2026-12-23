@@ -1,15 +1,49 @@
 namespace rubrum
 
-pub fn main() -> u8 {
-    provide { Host } {
-        if Host.open() == 0 { return 1u8 }
-        let s = App {}
-        loop {
-            let ev = Host.next()
-            if ev == 0 { break }
-            handle(mut s,ev)
-            render(s)
-        }
-        0u8
+fn run() -> u8 needs { Gtk, Glib, Pw, Paint, std.Unsafe, std.sys.Stdio } {
+    Glib.program(c"rubrum")
+    Glib.name(c"Rubrum")
+    if Gtk.init() == 0 {
+        std.sys.Stdio.eprintln("Rubrum needs a Wayland or X11 display.")
+        return 1u8
     }
+    Pw.init(0,0)
+    let q = Glib.queue()
+    let win = open_window(q)
+    let s = App { server: Server { queue: q } }
+    if !listen(mut s.server) { retry_server(mut s.server) }
+    let quit = false
+    loop {
+        let _ = Glib.iterate(0,1)
+        let changed = false
+        let dirty = false
+        loop {
+            let e = dequeue(q) ?? break
+            if e.kind == 0 { quit = true; break }
+            if e.kind >= PW_NODE {
+                if dispatch(mut s.server,e) { changed = true }
+                if e.kind == PW_ERROR || e.kind == PW_CLEAR { dirty = true }
+            } else {
+                handle(mut s,e)
+                dirty = true
+            }
+        }
+        if quit { break }
+        if changed { refresh(mut s) }
+        if changed || dirty { redraw(mut win,s) }
+    }
+    disconnect(mut s.server)
+    Gtk.destroy(win.win)
+    if win.image != 0 { Paint.release(win.image) }
+    Paint.free_font(win.font)
+    loop {
+        let e = dequeue(q) ?? break
+        if e.kind == PW_ERROR { Glib.free(e.message.as_ptr()) }
+        if e.kind >= PW_NODE && e.kind <= PW_LINK { Pw.free(e.payload) }
+    }
+    Glib.release(q)
+    Pw.deinit()
+    0u8
 }
+
+pub fn main() -> u8 needs { std.sys.Stdio } { provide { Gtk, Glib, Pw, Paint, std.Unsafe } { run() } }

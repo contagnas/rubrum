@@ -2,11 +2,9 @@ Package {
     name: "rubrum"
     entry: "rubrum.main"
     ffi: Ffi {
-        symbols: ["rubrum_*"]
+        symbols: ["rubrum_*", "pw_*", "gtk_*", "gdk_*", "g_*", "pango_*", "cairo_*"]
         linux: Link {
-            c_sources: ["native.c"]
-            c_flags: ["-std=gnu11", "-Wall", "-Wextra"]
-            libs: ["gtk-4","pangocairo-1.0","pango-1.0","cairo","gobject-2.0","glib-2.0","pipewire-0.3","m"]
+            libs: ["gtk-4", "pangocairo-1.0", "pango-1.0", "cairo", "gobject-2.0", "glib-2.0", "pipewire-0.3"]
         }
     }
 }

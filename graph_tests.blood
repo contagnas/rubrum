@@ -66,3 +66,21 @@ test "PipeWire format classification" {
     assert media_type("32 bit float RGBA video") == 3
     assert media_type("") == 4
 }
+
+test "registry snapshots resolve links before ports and discard stale endpoints" {
+    let objects: Vec<Object> = [
+        Object { id: 50, handle: 1, kind: 4, output: 2, input: 4 },
+        Object { id: 2, handle: 2, kind: 3, owner: 1, label: "out", detail: "audio" },
+        Object { id: 4, handle: 3, kind: 2, owner: 3, label: "in", detail: "audio" },
+        Object { id: 1, handle: 4, kind: 1, label: "Synth" },
+        Object { id: 3, handle: 5, kind: 1, label: "Speakers" }
+    ]
+    let g = snapshot(Graph {},1,objects)
+    assert g.links.len() == 1
+    assert plan(g,2,3) == Edit.Remove(1)
+    assert objects.try_remove(1) is .Some(_)
+    let next = snapshot(g,1,objects)
+    assert next.links.len() == 0
+    assert next.ports.len() == 1 && !next.ports[0].linked
+    assert plan(next,2,3) == Edit.Missing
+}

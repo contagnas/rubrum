@@ -1,4 +1,4 @@
-{ pkgs ? import <nixpkgs> {} }:
+{ pkgs ? import <nixpkgs> {}, withTests ? false }:
 let
   # Linux binaries from Blood's v0.0.19 release, including the matching std-store.
   targets = {
@@ -21,8 +21,11 @@ let
     tar -xzf ${archive} -C "$out/bin"
   '';
 in pkgs.mkShell {
-  packages = with pkgs; [
-    blood clang pkg-config gtk4 pipewire gnumake
-    xdotool (pkgs.xorg-server or pkgs.xorg.xorgserver)
+  BLOOD_CC = "${pkgs.clang}/bin/clang";
+  NIX_LDFLAGS = pkgs.lib.concatMapStringsSep " "
+    (pkg: "-L${pkgs.lib.getLib pkg}/lib")
+    (with pkgs; [ gtk4 glib cairo pango pipewire ]);
+  packages = with pkgs; [ blood clang ] ++ lib.optionals withTests [
+    (lib.getBin pipewire) xdotool (pkgs.xorg-server or pkgs.xorg.xorgserver)
   ];
 }

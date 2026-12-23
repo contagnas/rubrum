@@ -37,6 +37,7 @@ struct Graph {
     links: Vec<Link> = []
 }
 struct App {
+    server: Server = Server {}
     graph: Graph = Graph {}
     filter: u32 = 0
     w: f64 = 0.0
@@ -90,24 +91,22 @@ fn append_link(mut g: Graph, src: u64, dst: u64, handle: u32) {
 
 // Resolve registry ids in three passes. Handles outlive a snapshot but are
 // never reused, so moving nodes survives hotplug without targeting stale ids.
-fn snapshot(old: Graph, filter: u32) -> Graph needs { Host } {
+fn snapshot(old: Graph, filter: u32, objects: Vec<Object>) -> Graph {
     let g = Graph {}
     let ids = Map.new<u32, u64>()
     let ports = Map.new<u32, u64>()
-    let count = Host.count().to_u64()
-    for j in 0..count {
-        let i = j.to_u32()
-        let kind = Host.prop(i, 0)
+    let count = objects.len()
+    for i in 0..count {
+        let kind = objects[i].kind
         if kind != 2 && kind != 3 { continue }
-        let media = media_type(read_text(i, 1))
+        let media = media_type(objects[i].detail)
         if filter != 0 && media != filter { continue }
-        let owner = Host.prop(i, 2)
+        let owner = objects[i].owner
         if !ids.contains(owner) {
-            let found = for k in 0..count {
-                let ix = k.to_u32()
-                if Host.prop(ix, 0) != 1 || Host.prop(ix, 1) != owner { continue }
-                let handle = Host.prop(ix, 4)
-                let n = Node { handle, id: owner, label: read_text(ix, 0), role: read_text(ix, 1), media }
+            let found = for ix in 0..count {
+                if objects[ix].kind != 1 || objects[ix].id != owner { continue }
+                let handle = objects[ix].handle
+                let n = Node { handle, id: owner, label: objects[ix].label.clone(), role: objects[ix].detail.clone(), media }
                 for prev in old.nodes {
                     if prev.handle == handle { n.pos = prev.pos; n.placed = true; break }
                 }
@@ -121,16 +120,15 @@ fn snapshot(old: Graph, filter: u32) -> Graph needs { Host } {
         let output = kind == 3
         let row = if output { g.nodes[node].outputs } else { g.nodes[node].inputs }
         if output { g.nodes[node].outputs += 1 } else { g.nodes[node].inputs += 1 }
-        let id = Host.prop(i, 1)
+        let id = objects[i].id
         ports.insert(id, g.ports.len())
-        g.ports.push(Port { id, handle: Host.prop(i, 4), node, row, output, media, label: read_text(i, 0) })
+        g.ports.push(Port { id, handle: objects[i].handle, node, row, output, media, label: objects[i].label.clone() })
     }
-    for j in 0..count {
-        let i = j.to_u32()
-        if Host.prop(i, 0) != 4 { continue }
-        let src = ports.get(Host.prop(i, 2)) ?? continue
-        let dst = ports.get(Host.prop(i, 3)) ?? continue
-        append_link(mut g, src, dst, Host.prop(i, 4))
+    for i in 0..count {
+        if objects[i].kind != 4 { continue }
+        let src = ports.get(objects[i].output) ?? continue
+        let dst = ports.get(objects[i].input) ?? continue
+        append_link(mut g, src, dst, objects[i].handle)
     }
     move g
 }
@@ -236,8 +234,8 @@ fn fit(mut s: App) {
     s.origin = Point { x: (s.w - (lo.x + hi.x) * s.scale) / 2.0, y: (s.h + TOP - FOOT - (lo.y + hi.y) * s.scale) / 2.0 }
     s.first_fit = false
 }
-fn refresh(mut s: App) needs { Host } {
-    let g = snapshot(s.graph, s.filter)
+fn refresh(mut s: App) {
+    let g = snapshot(s.graph, s.filter, s.server.objects)
     arrange(mut g, false)
     s.graph = move g
     if s.graph.nodes.len() == 0 { s.first_fit = true }
