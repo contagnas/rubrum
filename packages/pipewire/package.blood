@@ -1,0 +1,7 @@
+Package {
+    name: "pipewire"
+    ffi: Ffi {
+        symbols: ["pw_*", "blood_pw_*"]
+        linux: Link { libs: ["pipewire-0.3"] }
+    }
+}

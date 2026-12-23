@@ -37,7 +37,7 @@ struct Graph {
     links: Vec<Link> = []
 }
 struct App {
-    server: Server = Server {}
+    server: pipewire.Server = pipewire.Server.new()
     graph: Graph = Graph {}
     filter: u32 = 0
     w: f64 = 0.0
@@ -91,20 +91,20 @@ fn append_link(mut g: Graph, src: u64, dst: u64, handle: u32) {
 
 // Resolve registry ids in three passes. Handles outlive a snapshot but are
 // never reused, so moving nodes survives hotplug without targeting stale ids.
-fn snapshot(old: Graph, filter: u32, objects: Vec<Object>) -> Graph {
+fn snapshot(old: Graph, filter: u32, objects: Vec<pipewire.Object>) -> Graph {
     let g = Graph {}
     let ids = Map.new<u32, u64>()
     let ports = Map.new<u32, u64>()
     let count = objects.len()
     for i in 0..count {
         let kind = objects[i].kind
-        if kind != 2 && kind != 3 { continue }
+        if kind != pipewire.Kind.Input && kind != pipewire.Kind.Output { continue }
         let media = media_type(objects[i].detail)
         if filter != 0 && media != filter { continue }
         let owner = objects[i].owner
         if !ids.contains(owner) {
             let found = for ix in 0..count {
-                if objects[ix].kind != 1 || objects[ix].id != owner { continue }
+                if objects[ix].kind != pipewire.Kind.Node || objects[ix].id != owner { continue }
                 let handle = objects[ix].handle
                 let n = Node { handle, id: owner, label: objects[ix].label.clone(), role: objects[ix].detail.clone(), media }
                 for prev in old.nodes {
@@ -117,7 +117,7 @@ fn snapshot(old: Graph, filter: u32, objects: Vec<Object>) -> Graph {
             if !found { continue }
         }
         let node = ids.get(owner) ?? continue
-        let output = kind == 3
+        let output = kind == pipewire.Kind.Output
         let row = if output { g.nodes[node].outputs } else { g.nodes[node].inputs }
         if output { g.nodes[node].outputs += 1 } else { g.nodes[node].inputs += 1 }
         let id = objects[i].id
@@ -125,7 +125,7 @@ fn snapshot(old: Graph, filter: u32, objects: Vec<Object>) -> Graph {
         g.ports.push(Port { id, handle: objects[i].handle, node, row, output, media, label: objects[i].label.clone() })
     }
     for i in 0..count {
-        if objects[i].kind != 4 { continue }
+        if objects[i].kind != pipewire.Kind.Link { continue }
         let src = ports.get(objects[i].output) ?? continue
         let dst = ports.get(objects[i].input) ?? continue
         append_link(mut g, src, dst, objects[i].handle)

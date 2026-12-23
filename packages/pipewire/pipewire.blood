@@ -1,0 +1,294 @@
+namespace pipewire
+
+// Synchronous registry client for 64-bit Linux. No UI or timer dependency.
+pub extern service Pw {
+    fn init(argc: u64, argv: u64) = "pw_init"
+    fn deinit() = "pw_deinit"
+    fn new_loop(props: u64) -> u64 = "pw_loop_new"
+    fn enter(handle: u64) = "pw_loop_enter"
+    fn leave(handle: u64) = "pw_loop_leave"
+    fn iterate(handle: u64, ms: i32) -> i32 = "pw_loop_iterate"
+    fn destroy_loop(handle: u64) = "pw_loop_destroy"
+    fn context(handle: u64, props: u64, size: u64) -> u64 = "pw_context_new"
+    fn destroy_context(ctx: u64) = "pw_context_destroy"
+    fn connect(ctx: u64, props: u64, size: u64) -> u64 = "pw_context_connect"
+    fn disconnect(core: u64) -> i32 = "pw_core_disconnect"
+    fn registry(core: u64, version: u32, size: u64) -> u64 = "pw_core_get_registry"
+    fn sync(core: u64, id: u32, seq: i32) -> i32 = "pw_core_sync"
+    fn subscribe(core: u64, hook: u64, table: u64, data: u64) -> i32 = "pw_core_add_listener"
+    fn listen(registry: u64, hook: u64, table: u64, data: u64) -> i32 = "pw_registry_add_listener"
+    fn destroy(proxy: u64) = "pw_proxy_destroy"
+    fn create(core: u64, factory: std.ffi.CStr, interface: std.ffi.CStr, version: u32, dict: u64, size: u64) -> u64 = "pw_core_create_object"
+    fn remove(registry: u64, id: u32) -> i32 = "pw_registry_destroy"
+    fn props(text: std.ffi.CStr) -> u64 = "pw_properties_new_string"
+    fn copy(dict: u64) -> u64 = "pw_properties_new_dict"
+    fn free(props: u64) = "pw_properties_free"
+    fn get(props: u64, key: std.ffi.CStr) -> Option<std.ffi.CStr> = "pw_properties_get"
+    fn core_data(core: u64) -> std.ffi.MutPtr<u64> = "pw_core_get_user_data"
+    fn proxy_data(proxy: u64) -> std.ffi.MutPtr<u64> = "pw_proxy_get_user_data"
+    @c_symbol("blood_pw_global") fn on_global() -> std.ffi.CFn<fn(u64,u32,u32,std.ffi.CStr,u32,u64)>;
+    @c_symbol("blood_pw_removed") fn on_removed() -> std.ffi.CFn<fn(u64,u32)>;
+    @c_symbol("blood_pw_done") fn on_done() -> std.ffi.CFn<fn(u64,u32,i32)>;
+    @c_symbol("blood_pw_error") fn on_error() -> std.ffi.CFn<fn(u64,u32,i32,i32,Option<std.ffi.CStr>)>;
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Node, Input, Output, Link }
+
+// IDs belong to PipeWire. Handles refer to one specific lifetime of an ID,
+// including across a disconnect and reconnect.
+pub struct Object {
+    id: u32, handle: u32, kind: Kind
+    owner: u32 = 0, output: u32 = 0, input: u32 = 0
+    label: str = "", detail: str = ""
+}
+
+pub struct Server {
+    online: bool = false
+    objects: Vec<Object> = []
+    warning: str = ""
+    priv queue: u64 = 0
+    priv pwloop: u64 = 0
+    priv ctx: u64 = 0
+    priv core: u64 = 0
+    priv registry: u64 = 0
+    priv initial: i32 = -1
+    priv pending: i32 = -1
+    priv created: u64 = 0
+    priv serial: u32 = 0
+    priv retry_at: u64 = 0
+    priv clear_at: u64 = 0
+    priv now: u64 = 0
+}
+
+pub fn Server.new() -> Server { Server {} }
+
+struct Event {
+    kind: u32, id: u32 = 0, payload: u64 = 0, message: str = ""
+}
+
+const PW_NODE: u32 = 20
+const PW_PORT: u32 = 21
+const PW_LINK: u32 = 22
+const PW_REMOVED: u32 = 23
+const PW_DONE: u32 = 24
+const PW_ERROR: u32 = 25
+const PW_LOST: u32 = 26
+
+// The non-threaded PipeWire loop invokes listeners on the calling thread.
+// Pass a stable Blood box token through the opaque listener data parameter.
+fn enqueue(q: u64, move e: Event) {
+    let events = std.hot.box_take<Vec<Event>>(q)
+    events.push(move e)
+    std.hot.box_put<Vec<Event>>(q,move events)
+}
+
+// Copy the borrowed dictionary before returning to the PipeWire loop.
+@c_fn("blood_pw_global")
+pub fn on_global(q: u64,id: u32,_perm: u32,interface: std.ffi.CStr,_v: u32,dict: u64) needs { Pw } {
+    if dict == 0 { return }
+    let t = interface.to_str() ?? return
+    let kind = if t == "PipeWire:Interface:Node" { PW_NODE }
+        else if t == "PipeWire:Interface:Port" { PW_PORT }
+        else if t == "PipeWire:Interface:Link" { PW_LINK }
+        else { return }
+    let payload = Pw.copy(dict)
+    if payload != 0 { enqueue(q,Event { kind, id, payload }) }
+}
+@c_fn("blood_pw_removed")
+pub fn on_removed(q: u64,id: u32) { enqueue(q,Event { kind: PW_REMOVED, id }) }
+@c_fn("blood_pw_done")
+pub fn on_done(q: u64,id: u32,seq: i32) {
+    if id == 0 && seq >= 0 { enqueue(q,Event { kind: PW_DONE, id: seq.to_u32() }) }
+}
+@c_fn("blood_pw_error")
+pub fn on_error(q: u64,id: u32,_seq: i32,res: i32,msg: Option<std.ffi.CStr>) {
+    if res == -32 || res == -104 { enqueue(q,Event { kind: PW_LOST }); return }
+    let text = msg ?? c"PipeWire rejected the request"
+    enqueue(q,Event { kind: PW_ERROR, id, message: text.to_str() ?? "PipeWire rejected the request" })
+}
+fn property(props: u64, key: std.ffi.CStr) -> str needs { Pw } {
+    let value = Pw.get(props,key) ?? return ""
+    value.to_str() ?? ""
+}
+fn read_object(e: Event, handle: u32) -> Option<Object> needs { Pw } {
+    let p = e.payload
+    if e.kind == PW_NODE {
+        let label = property(p,c"node.description")
+        if label == "" { label = property(p,c"node.nick") }
+        if label == "" { label = property(p,c"application.name") }
+        if label == "" { label = property(p,c"node.name") }
+        if label == "" { label = "Unnamed" }
+        return .Some(Object { kind: .Node, id: e.id, handle, label, detail: property(p,c"media.class") })
+    }
+    if e.kind == PW_PORT {
+        let owner = std.num.parse_u32(property(p,c"node.id")) ?? return .None
+        let dir = property(p,c"port.direction")
+        if dir != "in" && dir != "out" { return .None }
+        let label = property(p,c"port.name")
+        if label == "" { label = property(p,c"port.alias") }
+        if label == "" { label = "Unnamed" }
+        let kind = if dir == "out" { Kind.Output } else { Kind.Input }
+        return .Some(Object { kind, id: e.id, handle, owner, label, detail: property(p,c"format.dsp") })
+    }
+    let output = std.num.parse_u32(property(p,c"link.output.port")) ?? return .None
+    let input = std.num.parse_u32(property(p,c"link.input.port")) ?? return .None
+    .Some(Object { id: e.id, handle, kind: .Link, output, input })
+}
+
+// Reserve the SPA hook and event table in the proxy's own user-data block.
+// spa_hook is six pointer-sized slots on 64-bit Linux. The version field
+// occupies the first (padded) slot of each listener table.
+const HOOK: u64 = 6
+const CORE_SLOTS: u64 = 10
+const REGISTRY_SLOTS: u64 = 3
+
+fn listen(mut p: Server) -> bool needs { Pw, std.Unsafe } {
+    p.pwloop = Pw.new_loop(0)
+    if p.pwloop == 0 { return false }
+    Pw.enter(p.pwloop)
+    p.ctx = Pw.context(p.pwloop,0,0)
+    if p.ctx == 0 { return false }
+    p.core = Pw.connect(p.ctx,0,(HOOK+CORE_SLOTS)*8)
+    if p.core == 0 { return false }
+    p.registry = Pw.registry(p.core,3,(HOOK+REGISTRY_SLOTS)*8)
+    if p.registry == 0 { return false }
+    let core = Pw.core_data(p.core)
+    let reg = Pw.proxy_data(p.registry)
+    if core.is_null() || reg.is_null() { return false }
+    for i in 0..(HOOK+CORE_SLOTS) { core.write_at(i,0) }
+    for i in 0..(HOOK+REGISTRY_SLOTS) { reg.write_at(i,0) }
+    // pw_core_events: version, info, done, ping, error, ...
+    core.write_at(HOOK+2,Pw.on_done().raw())
+    core.write_at(HOOK+4,Pw.on_error().raw())
+    // pw_registry_events: version, global, global_remove.
+    reg.write_at(HOOK+1,Pw.on_global().raw())
+    reg.write_at(HOOK+2,Pw.on_removed().raw())
+    if Pw.subscribe(p.core,core.raw(),core.add(HOOK).raw(),p.queue) < 0 { return false }
+    if Pw.listen(p.registry,reg.raw(),reg.add(HOOK).raw(),p.queue) < 0 { return false }
+    p.initial = Pw.sync(p.core,0,0)
+    p.initial >= 0
+}
+
+fn discard(move events: Vec<Event>) needs { Pw } {
+    for e in events { if e.payload != 0 { Pw.free(e.payload) } }
+}
+fn disconnect(mut p: Server) needs { Pw } {
+    if p.created != 0 { Pw.destroy(p.created) }
+    if p.registry != 0 { Pw.destroy(p.registry) }
+    if p.core != 0 { let _ = Pw.disconnect(p.core) }
+    if p.ctx != 0 { Pw.destroy_context(p.ctx) }
+    if p.pwloop != 0 { Pw.leave(p.pwloop); Pw.destroy_loop(p.pwloop) }
+    let queue = p.queue
+    let serial = p.serial
+    let now = p.now
+    p = Server { queue, serial, now, retry_at: now + 2000000000 }
+    discard(std.hot.box_take<Vec<Event>>(queue))
+    std.hot.box_put<Vec<Event>>(queue,[])
+}
+
+pub fn Server.start(mut p: Server) needs { Pw } {
+    if p.queue != 0 { return }
+    Pw.init(0,0)
+    p.queue = std.hot.box_new<Vec<Event>>([])
+}
+pub fn Server.close(mut p: Server) needs { Pw } {
+    if p.queue == 0 { return }
+    disconnect(mut p)
+    std.hot.box_drop<Vec<Event>>(p.queue)
+    p.queue = 0
+    Pw.deinit()
+}
+fn warn(mut p: Server, msg: str) {
+    p.warning = msg.clone()
+    p.clear_at = p.now + 5000000000
+}
+
+// Call once per pump with a monotonic nanosecond clock. Returns true when
+// the registry, connection status or a warning has changed.
+pub fn Server.update(mut p: Server, now: u64) -> bool needs { Pw, std.Unsafe } {
+    p.now = now
+    if p.queue == 0 || now < p.retry_at { return false }
+    if p.core == 0 && !listen(mut p) { disconnect(mut p); return false }
+    let changed = false
+    if p.clear_at != 0 && now >= p.clear_at {
+        p.clear_at = 0
+        p.warning = ""
+        changed = true
+    }
+    // Bound work so a busy server cannot starve the window.
+    for _ in 0..8u64 {
+        let count = Pw.iterate(p.pwloop,0)
+        if count < 0 { disconnect(mut p); return true }
+        if count == 0 { break }
+    }
+    let events = std.hot.box_take<Vec<Event>>(p.queue)
+    std.hot.box_put<Vec<Event>>(p.queue,[])
+    let lost = false
+    for e in events {
+        if e.kind == PW_LOST || (e.kind == PW_ERROR && e.id == 0 && !p.online) {
+            lost = true
+        } else if e.kind == PW_ERROR {
+            warn(mut p,e.message)
+            changed = true
+        } else if e.payload != 0 {
+            p.serial += 1
+            if read_object(e,p.serial) is .Some(obj) { p.objects.push(move obj); changed = true }
+        } else if e.kind == PW_REMOVED {
+            for i in 0..p.objects.len() {
+                if p.objects[i].id == e.id {
+                    let _ = p.objects.remove(i) ?? break
+                    changed = true
+                    break
+                }
+            }
+        } else if e.kind == PW_DONE {
+            if p.pending == e.id.to_i32() {
+                if p.created != 0 { Pw.destroy(p.created); p.created = 0 }
+                p.pending = -1
+            }
+            if p.initial == e.id.to_i32() { p.online = true; p.initial = -1; changed = true }
+        }
+    }
+    discard(move events)
+    if lost { disconnect(mut p); return true }
+    changed && p.online
+}
+pub fn Server.lookup(p: Server, handle: u32, kind: Kind) -> Option<u64> {
+    for i in 0..p.objects.len() {
+        if p.objects[i].handle == handle && p.objects[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+fn link_props(a: Object,b: Object) -> u64 needs { Pw } {
+    let args = "object.linger=true link.output.node=${a.owner} link.output.port=${a.id} link.input.node=${b.owner} link.input.port=${b.id}"
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(args) ?? return 0
+        Pw.props(text)
+    }
+}
+pub fn Server.link(mut p: Server, output: u32,input: u32) needs { Pw } {
+    edit(mut p,output,input,0)
+}
+pub fn Server.unlink(mut p: Server, link: u32) needs { Pw } {
+    if link != 0 { edit(mut p,0,0,link) }
+}
+fn edit(mut p: Server, output: u32,input: u32,link: u32) needs { Pw } {
+    if !p.online { return }
+    if p.pending >= 0 { warn(mut p,"Waiting for PipeWire. Try again."); return }
+    if link != 0 {
+        let i = p.lookup(link,.Link) ?? return
+        if Pw.remove(p.registry,p.objects[i].id) < 0 { warn(mut p,"Cannot disconnect link"); return }
+    } else {
+        let i = p.lookup(output,.Output) ?? return
+        let j = p.lookup(input,.Input) ?? return
+        let props = link_props(p.objects[i],p.objects[j])
+        if props == 0 { warn(mut p,"Cannot prepare link"); return }
+        // pw_properties starts with the spa_dict accepted by create_object.
+        p.created = Pw.create(p.core,c"link-factory",c"PipeWire:Interface:Link",3,props,0)
+        Pw.free(props)
+        if p.created == 0 { warn(mut p,"Cannot create link"); return }
+    }
+    p.pending = Pw.sync(p.core,0,0)
+    if p.pending < 0 { enqueue(p.queue,Event { kind: PW_LOST }) }
+}

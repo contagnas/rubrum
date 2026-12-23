@@ -1,0 +1,85 @@
+namespace canvas
+
+// One frame of zoomable vector drawing using Blood UI's native renderer.
+// Draw bands keep the controls on top of the scene and cables behind cards.
+pub struct Frame {
+    priv width: f64, priv height: f64
+    priv dx: f64 = 0.0, priv dy: f64 = 0.0, priv scale: f64 = 1.0
+    priv layer: u32 = 0
+    priv boxes: Vec<ui.engine.QuadInst> = []
+    priv lines: Vec<ui.engine.StrokeInst> = []
+    priv labels: Vec<ui.engine.TextRun> = []
+    priv text_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+pub fn Frame.new(width: f64,height: f64) -> Frame { Frame { width, height } }
+pub fn Frame.transform(mut f: Frame, x: f64, y: f64, z: f64) {
+    f.dx = x
+    f.dy = y
+    f.scale = z
+}
+pub fn Frame.band(mut f: Frame, layer: u32) {
+    f.layer = std.num.min<u32>(layer,ui.engine.MAX_DRAW_BAND)
+}
+fn point(f: Frame, x: f64, y: f64) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((f.dx+x*f.scale).to_f32(),(f.dy+y*f.scale).to_f32())
+}
+fn bounds(f: Frame,x: f64,y: f64,w: f64,h: f64) -> ui.Rect {
+    let p = point(f,x,y)
+    ui.Rect.new(p.x,p.y,(w*f.scale).to_f32(),(h*f.scale).to_f32())
+}
+fn visible(f: Frame,r: ui.Rect) -> bool {
+    r.x+r.w >= 0.0 && r.y+r.h >= 0.0 && r.x < f.width.to_f32() && r.y < f.height.to_f32()
+}
+pub fn Frame.rect(mut f: Frame,x: f64,y: f64,w: f64,h: f64,radius: f64,c: u32) {
+    let r = bounds(f,x,y,w,h)
+    if !visible(f,r) { return }
+    let flags = f.layer << ui.engine.QUAD_DRAW_BAND_SHIFT
+    f.boxes.push(ui.engine.quad(r,ui.Rect.zero(),ui.engine.QUAD_RECT,flags,(radius*f.scale).to_f32(),0.0,
+        ui.Color.from_rgb(c,1.0),ui.Color.clear(),0.0,0.0,0.0,1.0))
+}
+fn stroke(mut f: Frame, a: ui.canvas.Pt, ctrl: ui.canvas.Pt, b: ui.canvas.Pt, weight: f64, c: u32, kind: u32) {
+    let length = ui.canvas.quad_len(a,ctrl,b)
+    let st = ui.engine.stroke_inst(a.x,a.y,ctrl.x,ctrl.y,b.x,b.y,(weight*f.scale*0.5).to_f32(),length,
+        0.0,1.0,0.0,0.0,255,kind,0,ui.Color.from_rgb(c,1.0),1.0,ui.engine.NO_CLIP)
+    f.lines.push(st.with_band(f.layer))
+}
+pub fn Frame.line(mut f: Frame,x: f64,y: f64,a: f64,b: f64,weight: f64,c: u32) {
+    let p = point(f,x,y)
+    let q = point(f,a,b)
+    stroke(mut f,p,ui.canvas.Pt.mid(p,q),q,weight,c,ui.engine.STROKE_LINE)
+}
+// Split a horizontal-tangent cubic into quadratic strokes through the
+// midpoint of each interval. The endpoints follow the hit-test curve.
+fn curve(f: Frame,x: f64,y: f64,a: f64,b: f64,bend: f64,t: f64) -> ui.canvas.Pt {
+    let u = 1.0-t
+    let v = t*t*(3.0-2.0*t)
+    point(f,x+(a-x)*v+3.0*u*t*(u-t)*bend,y+(b-y)*v)
+}
+pub fn Frame.wire(mut f: Frame,x: f64,y: f64,a: f64,b: f64,bend: f64,weight: f64,c: u32) {
+    let p = point(f,x,y)
+    for i in 0..8u64 {
+        let m = curve(f,x,y,a,b,bend,(i.to_f64()+0.5)/8.0)
+        let q = curve(f,x,y,a,b,bend,(i.to_f64()+1.0)/8.0)
+        let ctrl = ui.canvas.Pt.new(2.0*m.x-(p.x+q.x)*0.5,2.0*m.y-(p.y+q.y)*0.5)
+        stroke(mut f,p,ctrl,q,weight,c,ui.engine.STROKE_BEZIER)
+        p = q
+    }
+}
+pub fn Frame.text(mut f: Frame,x: f64,y: f64,w: f64,size: f64,weight: u32,c: u32,s: str) {
+    let r = bounds(f,x,y-size,w,size*2.0)
+    if s == "" || w <= 0.0 || !visible(f,r) { return }
+    let face = if weight >= 700 { ui.FACE_BOLD } else if weight >= 600 { ui.FACE_SEMIBOLD }
+        else if weight >= 500 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let offset = f.text_bytes.len()
+    f.text_bytes.push_str(s)
+    let run = ui.engine.text_run(r,ui.Rect.zero(),offset.to_u32(),(f.text_bytes.len()-offset).to_u32(),
+        (size*f.scale).to_f32(),face,ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX,
+        (c >> 16u32).to_u8(),((c >> 8u32) & 255u32).to_u8(),(c & 255u32).to_u8(),255)
+    // Blood UI encodes the clip slot and draw band in the first two lanes.
+    run.clip = std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP),std.f32.from_bits(f.layer),0.0,0.0])
+    f.labels.push(run)
+}
+pub fn Frame.present(f: Frame,w: ui.Window) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.present_frame(w.host_handle(),f.boxes.view_of(),[],[],f.labels.view_of(),
+        f.text_bytes.view_of(),f.lines.view_of(),[],[],0,0)
+}

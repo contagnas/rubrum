@@ -1,10 +1,11 @@
 Package {
     name: "rubrum"
+    src: "app"
     entry: "rubrum.main"
-    ffi: Ffi {
-        symbols: ["rubrum_*", "pw_*", "gtk_*", "gdk_*", "g_*", "pango_*", "cairo_*"]
-        linux: Link {
-            libs: ["gtk-4", "pangocairo-1.0", "pango-1.0", "cairo", "gobject-2.0", "glib-2.0", "pipewire-0.3"]
-        }
-    }
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pipewire", allow_ffi: true }
+        Dep { name: "canvas", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+    ]
 }

@@ -68,12 +68,12 @@ test "PipeWire format classification" {
 }
 
 test "registry snapshots resolve links before ports and discard stale endpoints" {
-    let objects: Vec<Object> = [
-        Object { id: 50, handle: 1, kind: 4, output: 2, input: 4 },
-        Object { id: 2, handle: 2, kind: 3, owner: 1, label: "out", detail: "audio" },
-        Object { id: 4, handle: 3, kind: 2, owner: 3, label: "in", detail: "audio" },
-        Object { id: 1, handle: 4, kind: 1, label: "Synth" },
-        Object { id: 3, handle: 5, kind: 1, label: "Speakers" }
+    let objects: Vec<pipewire.Object> = [
+        pipewire.Object { id: 50, handle: 1, kind: pipewire.Kind.Link, output: 2, input: 4 },
+        pipewire.Object { id: 2, handle: 2, kind: pipewire.Kind.Output, owner: 1, label: "out", detail: "audio" },
+        pipewire.Object { id: 4, handle: 3, kind: pipewire.Kind.Input, owner: 3, label: "in", detail: "audio" },
+        pipewire.Object { id: 1, handle: 4, kind: pipewire.Kind.Node, label: "Synth" },
+        pipewire.Object { id: 3, handle: 5, kind: pipewire.Kind.Node, label: "Speakers" }
     ]
     let g = snapshot(Graph {},1,objects)
     assert g.links.len() == 1

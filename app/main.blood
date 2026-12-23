@@ -1,0 +1,64 @@
+namespace rubrum
+
+@derive(Copy)
+struct Event { kind: u32, x: f64 = 0.0, y: f64 = 0.0, delta: f64 = 0.0 }
+
+fn input(e: ui.engine.HostEvent) -> Option<Event> {
+    let x = e.a.to_f64()/16.0
+    let y = e.b.to_f64()/16.0
+    match e.kind {
+        2 => .Some(Event { kind: 1, x, y })
+        3 | 4 | 5 => .Some(Event { kind: e.kind, x, y, delta: 1.0 })
+        100 => .Some(Event { kind: 4, x, y, delta: 3.0 })
+        6 => .Some(Event { kind: 6, delta: -y/24.0 })
+        7 | 8 => {
+            let key = if e.kind == 7 { e.a } else { e.b }
+            let kind: u32 = match key {
+                27 => 7
+                127 | 0xf728 => 8
+                102 | 70 | 48 => 9
+                97 | 65 => 10
+                43 | 61 => 11
+                45 => 12
+                _ => return .None
+            }
+            .Some(Event { kind })
+        }
+        _ => .None
+    }
+}
+
+fn run() -> u8 needs { ui.WindowHost, pipewire.Pw, std.Unsafe, std.sys.Stdio } {
+    let w = ui.Window.open(1220.0,800.0,"Rubrum — PipeWire Patchbay",.Dark,
+        .Standard { min_w_pt: 760.0, min_h_pt: 420.0 })
+    if !w.is_open() {
+        std.sys.Stdio.eprintln("Cannot open Rubrum. Check your desktop session and Vulkan driver.")
+        return 1u8
+    }
+    defer w.close()
+    let s = App { w: 1220.0, h: 800.0 }
+    s.server.start()
+    defer s.server.close()
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 128]
+    let dirty = true
+    loop {
+        // Linux Blood UI cannot watch a second file descriptor yet. Bound
+        // the wait so the registry continues updating even with no input.
+        let count = w.poll(if dirty { 0u64 } else { 32u64 },mut events)
+        if s.server.update(ui.WindowHost.now_ns()) {
+            refresh(mut s)
+            dirty = true
+        }
+        for i in 0..count {
+            let e = events[i]
+            if e.kind == 10 { return 0u8 }
+            if e.kind == 1 { dirty = true }
+            if e.kind == 12 { cancel(mut s); dirty = true }
+            if input(e) is .Some(event) { handle(mut s,event); dirty = true }
+        }
+        if dirty { render(s,mut w); dirty = false }
+    }
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { ui.WindowHost, pipewire.Pw, std.Unsafe } { run() }
+}

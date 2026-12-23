@@ -6,7 +6,7 @@ Rubrum is a native Linux patchbay for PipeWire, written in [Blood](https://githu
 
 ## Build and run
 
-Use a graphical Linux session with a running PipeWire server. Rubrum follows `PIPEWIRE_REMOTE` and reconnects if the server restarts.
+Use a 64-bit Linux desktop with Wayland or X11, a Vulkan driver, and a running PipeWire server. Rubrum follows `PIPEWIRE_REMOTE` and reconnects if the server restarts.
 
 ```sh
 git clone https://github.com/contagnas/rubrum.git
@@ -15,23 +15,26 @@ cd rubrum
 
 ### NixOS
 
-With `nix-ld` enabled and `nixpkgs` on the Nix search path, the shell supplies Blood 0.0.19, Clang, and the shared libraries.
+With `nix-ld` enabled and `nixpkgs` on the Nix search path, the shell supplies the compiler and libraries and prepares the pinned Blood UI sources.
 
 ```sh
 nix-shell --run 'blood build --release -o rubrum'
 ./rubrum
 ```
 
-### Other 64-bit Linux systems
+### Other Linux distributions
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and Clang 16+ for Blood’s native build. Rubrum links directly to GTK 4, GLib 2.68+, Cairo, Pango, and PipeWire 1.4+. GTK typically brings in the graphics and text libraries.
+Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), Clang 19+, and the PipeWire 1.4+ client library. The linker needs `libpipewire-0.3.so`, which some distributions ship in a development package.
+
+[Blood UI](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui) builds its Linux backend from source. Install the development files for Wayland, XCB (including RandR), xkbcommon, FreeType, HarfBuzz, and Fontconfig. Install [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1) with its `include/webgpu` headers under `/usr/local/include` and `libwgpu_native.so` under `/usr/local/lib`. Without these headers, Blood UI can compile a headless backend that cannot open a window.
 
 ```sh
+./prepare-ui
 blood build --release -o rubrum
 ./rubrum
 ```
 
-Rubrum has no C sources and reads no GTK, PipeWire, or SPA headers. On distributions that split out the unversioned linker names (for example, `libgtk-4.so`), you may still need development packages for those symlinks. An older PipeWire client library can cause undefined references to `pw_loop_iterate` or `pw_registry_add_listener`.
+The one-time setup uses Bash, curl, tar, and standard GNU utilities. It verifies the source archive by SHA-256 before extracting the UI packages. Rubrum has no direct GTK, GLib, Cairo, or Pango bindings. The system text libraries may still load GLib internally.
 
 ## Controls
 
@@ -51,16 +54,20 @@ Rubrum has no C sources and reads no GTK, PipeWire, or SPA headers. On distribut
 
 ## Development
 
-The application is entirely written in Blood. [host.blood](host.blood) handles GTK events, [paint.blood](paint.blood) draws with Cairo and Pango, and [pipewire.blood](pipewire.blood) edits links through the PipeWire registry. GTK and PipeWire share one GLib event loop. Rubrum never opens an audio stream.
+Rubrum is a [Blood workspace](workspace.blood). Its packages have separate manifests.
 
-The bindings describe the 64-bit Linux ABI directly. The PipeWire listener layouts must stay in sync with that ABI. Tested on x86-64 with GTK 4.18.6 and 4.24.1, and PipeWire client libraries 1.4.5 and 1.6.12.
+- [app](app) owns the graph, layout, input handling, and main loop. The loop checks PipeWire at least every 32 ms while idle.
+- [pipewire](packages/pipewire) owns the native bindings, registry, listeners, link requests, and reconnection. It works independently of any window system and never opens an audio stream.
+- [canvas](packages/canvas) draws rounded rectangles, text, and Bézier cables using Blood UI. It has no PipeWire dependency.
+
+[prepare-ui](prepare-ui) installs Blood UI locally in the ignored `pkg/` directory. Blood 0.0.19 rejects the renderer’s inline assembly when compiling it as an external dependency. Loading it as a workspace member also lets us forward secondary clicks on X11 and Wayland. The pinned upstream backend otherwise ignores those clicks.
 
 ```sh
 blood check
-blood lint
+blood lint app/ packages/
 blood test
 ```
 
-The unit tests run without a display or audio server. After building `./rubrum`, run `./smoke.sh` to test real GTK input, stereo routing, and reconnection on a private X display and PipeWire server. It needs Xvfb, xdotool, timeout, and PipeWire’s CLI tools. On NixOS, run `nix-shell --arg withTests true --run ./smoke.sh`.
+Unit tests need no display or audio server. After building `./rubrum`, run `./smoke.sh` to test stereo routing and reconnection on a private X display and PipeWire server. It needs Xvfb, xdotool, timeout, a Vulkan driver that works under Xvfb (such as Lavapipe), and PipeWire’s CLI tools. On NixOS, run `nix-shell --arg withTests true --run ./smoke.sh`.
 
-The smoke test covers audio routing on X11. MIDI, video, and native Wayland operation still need end-to-end testing. Ports with unknown formats appear under **All**.
+Audio routing has also been tested under a nested Wayland compositor. MIDI and video still need end-to-end testing. Ports with unknown formats appear under **All**.

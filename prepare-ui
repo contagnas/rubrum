@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Load Blood's native UI as workspace packages. The external-package compiler
+# disallows the ELF assembly used by the Linux renderer to declare libraries.
+set -euo pipefail
+cd "$(dirname "$0")"
+version=0.0.19
+digest=3e63ea13f5e72df13263e733975a7276aa9685b774a0806da41d4df758cc7859
+if [[ -f pkg/.rubrum-ui && $(<pkg/.rubrum-ui) == "$digest" ]]; then exit 0; fi
+if [[ -e pkg ]]; then
+    echo 'Move the existing pkg directory before preparing Blood UI.' >&2
+    exit 1
+fi
+tmp=$(mktemp -d .blood-ui.XXXXXXXX)
+trap 'rm -r -- "$tmp"' EXIT
+archive=${1:-"$tmp/blood.tar.gz"}
+if [[ $# == 0 ]]; then
+    curl -fLsS "https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v$version" -o "$archive"
+fi
+echo "$digest  $archive" | sha256sum -c - >/dev/null
+archive=$(realpath "$archive")
+(
+cd "$tmp"
+# Only the runtime packages. Upstream test batches need the rest of the monorepo.
+tar -xzf "$archive" --strip-components=1 --exclude='*_tests.blood' \
+  --exclude='*/abi/export_tests' --exclude='*/ui/android' --exclude='*/ui/app' \
+  --exclude='*/ui/desktop' --exclude='*/ui/examples' --exclude='*/ui/inbox' \
+  --exclude='*/ui/terminal' --exclude='*/ui/web' blood-0.0.19/pkg/{abi,ui}
+sed -i '/test_deps:/d' pkg/ui/package.blood
+find pkg -name package.blood -exec sed -i '/^    batches: \[/,/^    \]/d' {} +
+# Blood 0.0.19 only forwards primary clicks. Send secondary presses as
+# application event 100, using the host's existing coordinate conversion.
+sed -i '/if (button == 0x110u) push_point/i\    if (button == 0x111u \&\& state == WL_POINTER_BUTTON_STATE_PRESSED) push_point(s, 100u, s->ptr_x, s->ptr_y);' pkg/ui/linux/wayland_linux.c
+sed -i '/if (bp->detail == 1) {/i\                if (bp->detail == 3 \&\& type == XCB_BUTTON_PRESS) push_point(s, 100u, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));' pkg/ui/linux/x11_linux.c
+echo "$digest" > pkg/.rubrum-ui
+)
+mv "$tmp/pkg" pkg

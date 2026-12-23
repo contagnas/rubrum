@@ -1,0 +1,4 @@
+Package {
+    name: "canvas"
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}

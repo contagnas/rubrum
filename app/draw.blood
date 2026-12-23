@@ -29,13 +29,13 @@ fn shade(media: u32) -> u32 {
     if media == 2 { return 0x46282b }
     BUTTON
 }
-fn label(canvas: Canvas, x: f64, y: f64, w: f64, size: f64, weight: u32, color: u32, value: str) needs { Paint } {
-    canvas.text(x,y,w,size,weight,color,std.bytes.of_str(value).view_of())
+fn label(mut canvas: canvas.Frame, x: f64, y: f64, w: f64, size: f64, weight: u32, color: u32, value: str) {
+    canvas.text(x,y,w,size,weight,color,value)
 }
-fn dot(canvas: Canvas, x: f64, y: f64, r: f64, color: u32) needs { Paint } {
+fn dot(mut canvas: canvas.Frame, x: f64, y: f64, r: f64, color: u32) {
     canvas.rect(x-r,y-r,r*2.0,r*2.0,r,color)
 }
-fn icon(canvas: Canvas, x: f64, y: f64, n: Node) needs { Paint } {
+fn icon(mut canvas: canvas.Frame, x: f64, y: f64, n: Node) {
     let c = tint(n.media)
     canvas.rect(x-16.0,y-16.0,32.0,32.0,8.0,shade(n.media))
     if n.media == 2 {
@@ -46,9 +46,9 @@ fn icon(canvas: Canvas, x: f64, y: f64, n: Node) needs { Paint } {
         }
     } else if n.role.contains("Sink") || n.outputs == 0 {
         canvas.rect(x-8.0,y-9.0,16.0,18.0,3.0,c)
-        dot(canvas,x,y-5.0,1.5,shade(n.media))
-        dot(canvas,x,y+2.4,4.8,shade(n.media))
-        dot(canvas,x,y+2.4,2.4,c)
+        dot(mut canvas,x,y-5.0,1.5,shade(n.media))
+        dot(mut canvas,x,y+2.4,4.8,shade(n.media))
+        dot(mut canvas,x,y+2.4,2.4,c)
     } else if n.role.contains("Source") {
         canvas.rect(x-3.5,y-10.0,7.0,12.0,3.5,c)
         canvas.rect(x-7.0,y-3.0,14.0,9.0,4.5,c)
@@ -73,7 +73,7 @@ fn role(n: Node) -> str {
     if n.outputs == 0 { return "Input" }
     "Duplex"
 }
-fn node(canvas: Canvas, g: Graph, i: u64, h: Hit, s: App) needs { Paint } {
+fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
     let n = g.nodes[i]
     let x = n.pos.x
     let y = n.pos.y
@@ -88,12 +88,12 @@ fn node(canvas: Canvas, g: Graph, i: u64, h: Hit, s: App) needs { Paint } {
     canvas.rect(x+1.0,y+1.0,w-2.0,51.0,11.0,HEADER)
     canvas.rect(x+1.0,y+40.0,w-2.0,12.0,0.0,HEADER)
     canvas.rect(x+1.0,y+52.0,w-2.0,1.0,0.0,EDGE)
-    icon(canvas,x+30.0,y+26.0,n)
-    label(canvas,x+56.0,y+18.0,w-83.0,14.5,650,TEXT,n.label)
-    label(canvas,x+56.0,y+36.0,w-83.0,11.5,500,DIM,"${role(n)}   ·   #${n.id}")
+    icon(mut canvas,x+30.0,y+26.0,n)
+    label(mut canvas,x+56.0,y+18.0,w-83.0,14.5,650,TEXT,n.label)
+    label(mut canvas,x+56.0,y+36.0,w-83.0,11.5,500,DIM,"${role(n)}   ·   #${n.id}")
     for k in 0..3u64 {
-        dot(canvas,x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
-        dot(canvas,x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
+        dot(mut canvas,x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
+        dot(mut canvas,x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
     }
     let single = n.inputs == 0 || n.outputs == 0
     let span = if single { w } else { w*0.5 }
@@ -105,18 +105,18 @@ fn node(canvas: Canvas, g: Graph, i: u64, h: Hit, s: App) needs { Paint } {
         let left = if port.output { x+w-span } else { x }
         if hot { canvas.rect(left+4.0,j.y-13.0,span-8.0,26.0,6.0,shade(port.media)) }
         let tx = if port.output && !single { left+5.0 } else { left+18.0 }
-        label(canvas,tx,j.y,span-28.0,13.0,500,if hot { TEXT } else { PORT_TEXT },port.label)
+        label(mut canvas,tx,j.y,span-28.0,13.0,500,if hot { TEXT } else { PORT_TEXT },port.label)
         if port.output {
             canvas.line(x+w-21.0,j.y-3.0,x+w-18.0,j.y,1.6,DIM)
             canvas.line(x+w-21.0,j.y+3.0,x+w-18.0,j.y,1.6,DIM)
         }
-        dot(canvas,j.x,j.y,8.5,BG)
-        dot(canvas,j.x,j.y,if hot { 7.5 } else { 6.0 },c)
-        if !port.linked && !hot { dot(canvas,j.x,j.y,3.9,BAR) }
-        if hot { dot(canvas,j.x,j.y,3.7,TEXT) }
+        dot(mut canvas,j.x,j.y,8.5,BG)
+        dot(mut canvas,j.x,j.y,if hot { 7.5 } else { 6.0 },c)
+        if !port.linked && !hot { dot(mut canvas,j.x,j.y,3.9,BAR) }
+        if hot { dot(mut canvas,j.x,j.y,3.7,TEXT) }
     }
 }
-fn draw_cable(canvas: Canvas, curves: Vec<Curve>, c: u32, selected: bool) needs { Paint } {
+fn draw_cable(mut canvas: canvas.Frame, curves: Vec<Curve>, c: u32, selected: bool) {
     for segment in curves {
         canvas.wire(segment.a.x,segment.a.y,segment.b.x,segment.b.y,segment.bend,if selected { 9.0 } else { 6.0 },BG)
     }
@@ -124,7 +124,7 @@ fn draw_cable(canvas: Canvas, curves: Vec<Curve>, c: u32, selected: bool) needs 
         canvas.wire(seg.a.x,seg.a.y,seg.b.x,seg.b.y,seg.bend,if selected { 5.0 } else { 2.8 },if selected { TEXT } else { c })
     }
 }
-fn draw_graph(canvas: Canvas, s: App, h: Hit) needs { Paint } {
+fn draw_graph(mut canvas: canvas.Frame, s: App, h: Hit) {
     canvas.transform(s.origin.x,s.origin.y,s.scale)
     let g = s.graph
     // Draw emphasized wires last so they remain traceable through crossings.
@@ -134,33 +134,35 @@ fn draw_graph(canvas: Canvas, s: App, h: Hit) needs { Paint } {
             let b = g.ports[link.dst].handle
             let hot = link.handle == s.wire || link.handle == h.wire ||
                 a == h.port || b == h.port || a == s.selected || b == s.selected
-            if hot == (pass == 1) { draw_cable(canvas,link_path(g,link),tint(g.ports[link.src].media),hot) }
+            if hot == (pass == 1) { draw_cable(mut canvas,link_path(g,link),tint(g.ports[link.src].media),hot) }
         }
     }
     for i in 0..g.nodes.len() {
-        node(canvas,g,i,h,s)
+        canvas.band(1+std.num.min<u32>(i.to_u32(),251))
+        node(mut canvas,g,i,h,s)
     }
     if port_index(g,s.selected) is .Some(ix) {
+        canvas.band(253)
         let p = g.ports[ix]
         let a = jack(g,p)
         let b = world(s)
-        if p.output { draw_cable(canvas,[cable(a,b)],tint(p.media),false) }
-        else { draw_cable(canvas,[cable(b,a)],tint(p.media),false) }
+        if p.output { draw_cable(mut canvas,[cable(a,b)],tint(p.media),false) }
+        else { draw_cable(mut canvas,[cable(b,a)],tint(p.media),false) }
     }
     canvas.transform(0.0,0.0,1.0)
 }
-fn header(canvas: Canvas, s: App, h: Hit, online: bool) needs { Paint } {
+fn header(mut canvas: canvas.Frame, s: App, h: Hit, online: bool) {
     canvas.rect(0.0,0.0,s.w,TOP,0.0,BAR)
     canvas.rect(0.0,TOP-1.0,s.w,1.0,0.0,EDGE)
     canvas.rect(20.0,16.0,32.0,32.0,9.0,ACCENT)
     canvas.wire(27.0,38.0,45.0,26.0,11.0,2.8,BG)
-    dot(canvas,27.0,38.0,3.1,BG)
-    dot(canvas,45.0,26.0,3.1,BG)
-    label(canvas,63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")
+    dot(mut canvas,27.0,38.0,3.1,BG)
+    dot(mut canvas,45.0,26.0,3.1,BG)
+    label(mut canvas,63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")
     if s.w > 815.0 {
         canvas.rect(180.0,21.0,1.0,22.0,0.0,EDGE)
-        dot(canvas,200.0,32.0,4.0,if online { ACCENT } else { GRIP })
-        label(canvas,212.0,32.0,100.0,13.0,500,DIM,if online { "PipeWire" } else { "Offline" })
+        dot(mut canvas,200.0,32.0,4.0,if online { ACCENT } else { GRIP })
+        label(mut canvas,212.0,32.0,100.0,13.0,500,DIM,if online { "PipeWire" } else { "Offline" })
     }
     let x = s.w-502.0
     canvas.rect(x-3.0,12.0,318.0,40.0,10.0,BG)
@@ -174,8 +176,8 @@ fn header(canvas: Canvas, s: App, h: Hit, online: bool) needs { Paint } {
         } else if h.control == k+1 {
             canvas.rect(a,15.0,78.0,34.0,7.0,HEADER)
         }
-        if i != 0 { dot(canvas,a+15.0,32.0,3.5,tint(k)) }
-        label(canvas,a+(if i == 0 { 30.0 } else { 26.0 }),32.0,50.0,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
+        if i != 0 { dot(mut canvas,a+15.0,32.0,3.5,tint(k)) }
+        label(mut canvas,a+(if i == 0 { 30.0 } else { 26.0 }),32.0,50.0,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
     }
     let left = s.w-170.0
     canvas.rect(left,14.0,106.0,36.0,8.0,if h.control == 5 { HOVER } else { BUTTON })
@@ -184,7 +186,7 @@ fn header(canvas: Canvas, s: App, h: Hit, online: bool) needs { Paint } {
             canvas.rect(left+14.0+i.to_f64()*8.0,25.0+j.to_f64()*8.0,6.0,6.0,1.5,TEXT)
         }
     }
-    label(canvas,left+37.0,32.0,66.0,13.0,600,TEXT,"Arrange")
+    label(mut canvas,left+37.0,32.0,66.0,13.0,600,TEXT,"Arrange")
     canvas.rect(s.w-56.0,14.0,36.0,36.0,8.0,if h.control == 6 { HOVER } else { BUTTON })
     for a in [-1.0f64,1.0f64] {
         for b in [-1.0f64,1.0f64] {
@@ -212,38 +214,49 @@ fn hint(s: App, h: Hit) -> str {
     }
     "Drag ports to patch   ·   Drag canvas to pan   ·   Scroll to zoom"
 }
-fn footer(canvas: Canvas, s: App, h: Hit) needs { Paint } {
+fn footer(mut canvas: canvas.Frame, s: App, h: Hit) {
     let y = s.h-FOOT/2.0
     canvas.rect(0.0,s.h-FOOT,s.w,FOOT,0.0,BAR)
     canvas.rect(0.0,s.h-FOOT,s.w,1.0,0.0,EDGE)
-    label(canvas,20.0,y,192.0,12.5,600,TEXT,"${s.graph.nodes.len()} nodes    /    ${s.graph.links.len()} links")
+    label(mut canvas,20.0,y,192.0,12.5,600,TEXT,"${s.graph.nodes.len()} nodes    /    ${s.graph.links.len()} links")
     let msg = s.server.warning
-    if msg != "" { label(canvas,198.0,y,s.w-350.0,13.0,500,WARNING,msg) }
-    else { label(canvas,198.0,y,s.w-350.0,12.5,450,DIM,hint(s,h)) }
+    if msg != "" { label(mut canvas,198.0,y,s.w-350.0,13.0,500,WARNING,msg) }
+    else { label(mut canvas,198.0,y,s.w-350.0,12.5,450,DIM,hint(s,h)) }
     let percent = (s.scale*100.0+0.5).to_u64()
-    label(canvas,s.w-93.0,y,48.0,12.5,600,if h.control == 8 { ACCENT } else { TEXT },"${percent}%")
+    label(mut canvas,s.w-93.0,y,48.0,12.5,600,if h.control == 8 { ACCENT } else { TEXT },"${percent}%")
     canvas.line(s.w-123.0,y,s.w-113.0,y,1.8,if h.control == 7 { ACCENT } else { TEXT })
     let c = if h.control == 9 { ACCENT } else { TEXT }
     canvas.line(s.w-39.0,y,s.w-29.0,y,1.8,c)
     canvas.line(s.w-34.0,y-5.0,s.w-34.0,y+5.0,1.8,c)
 }
-fn render(s: App, canvas: Canvas, area: u64) needs { Paint, Gtk } {
+fn render(s: App, mut win: ui.Window) needs { ui.WindowHost } {
     if s.w < 1.0 || s.h < 1.0 { return }
     let h = hit(s)
     let online = s.server.online
-    if s.drag == 1 || s.drag == 2 { Gtk.cursor(area, cursor_name(3)) }
-    else if h.port != 0 || h.control != 0 || h.wire != 0 { Gtk.cursor(area, cursor_name(1)) }
-    else if s.selected != 0 { Gtk.cursor(area, cursor_name(4)) }
-    else if h.node != 0 { Gtk.cursor(area, cursor_name(2)) }
-    else { Gtk.cursor(area, cursor_name(0)) }
+    let interactive = h.port != 0 || h.control != 0 || h.wire != 0 || h.node != 0
+    let _ = win.set_cursor(if interactive { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+    let canvas = canvas.Frame.new(s.w,s.h)
     canvas.rect(0.0,0.0,s.w,s.h,0.0,BG)
-    canvas.grid(s.origin.x,s.origin.y,most(12.0,22.0*s.scale),GRID)
+    let gap = most(12.0,22.0*s.scale)
+    let u = s.origin.x - std.f64.floor(s.origin.x/gap)*gap
+    loop {
+        if u >= s.w { break }
+        let v = s.origin.y - std.f64.floor(s.origin.y/gap)*gap
+        loop {
+            if v >= s.h { break }
+            canvas.rect(std.f64.round(u),std.f64.round(v),1.6,1.6,0.0,GRID)
+            v += gap
+        }
+        u += gap
+    }
     if s.graph.nodes.len() == 0 {
         let x = s.w*0.5-152.0
         let y = s.h*0.5
-        label(canvas,x,y,390.0,20.0,650,TEXT,if online { "No matching ports" } else { "Waiting for PipeWire" })
-        label(canvas,x,y+32.0,410.0,14.0,450,DIM,if online { "Try All or connect another device." } else { "Start the audio server. Rubrum retries automatically." })
-    } else { draw_graph(canvas,s,h) }
-    header(canvas,s,h,online)
-    footer(canvas,s,h)
+        label(mut canvas,x,y,390.0,20.0,650,TEXT,if online { "No matching ports" } else { "Waiting for PipeWire" })
+        label(mut canvas,x,y+32.0,410.0,14.0,450,DIM,if online { "Try All or connect another device." } else { "Start the audio server. Rubrum retries automatically." })
+    } else { draw_graph(mut canvas,s,h) }
+    canvas.band(254)
+    header(mut canvas,s,h,online)
+    footer(mut canvas,s,h)
+    canvas.present(win)
 }

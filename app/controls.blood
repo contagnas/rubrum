@@ -98,7 +98,7 @@ fn cancel(mut s: App) {
     s.drag = 0
     s.message = ""
 }
-fn tool(mut s: App, k: u32) needs { Pw, Glib } {
+fn tool(mut s: App, k: u32) needs { pipewire.Pw } {
     cancel(mut s)
     let center = Point { x: s.w/2.0, y: s.h/2.0 }
     if k >= 1 && k <= 4 {
@@ -128,21 +128,21 @@ fn plan(g: Graph, a: u32, b: u32) -> Edit {
     if g.ports[i].media != g.ports[j].media && g.ports[i].media != 4 && g.ports[j].media != 4 { return .WrongFormat }
     .Add { output: g.ports[src].handle, input: g.ports[dst].handle }
 }
-fn patch(mut s: App, other: u32) needs { Pw, Glib } {
+fn patch(mut s: App, other: u32) needs { pipewire.Pw } {
     let action = plan(s.graph,s.selected,other)
     cancel(mut s)
     match action {
-        .Add { output, input } => edit(mut s.server,output,input,0)
-        .Remove(link) => edit(mut s.server,0,0,link)
+        .Add { output, input } => s.server.link(output,input)
+        .Remove(link) => s.server.unlink(link)
         .WrongDirection => s.message = "Choose one output and one input"
         .WrongFormat => s.message = "These ports have different media types"
         .Missing => s.message = "Port is no longer available"
     }
 }
-fn press(mut s: App, h: Hit, button: f64) needs { Pw, Glib } {
+fn press(mut s: App, h: Hit, button: f64) needs { pipewire.Pw } {
     s.message = ""
     if button == 3.0 {
-        if h.wire != 0 { edit(mut s.server,0,0,h.wire) }
+        if h.wire != 0 { s.server.unlink(h.wire) }
         cancel(mut s)
         return
     }
@@ -185,7 +185,7 @@ fn motion(mut s: App, p: Point) {
     }
     s.mouse = p
 }
-fn handle(mut s: App, event: Event) needs { Pw, Glib } {
+fn handle(mut s: App, event: Event) needs { pipewire.Pw } {
     let ev = event.kind
     let delta = event.delta
     if ev == 1 {
@@ -210,7 +210,7 @@ fn handle(mut s: App, event: Event) needs { Pw, Glib } {
         }
         if ev == 6 { zoom(mut s,bound(1.0-delta*0.12,0.65,1.5),p) }
     } else if ev == 7 { cancel(mut s) }
-    else if ev == 8 && s.wire != 0 { edit(mut s.server,0,0,s.wire); cancel(mut s) }
+    else if ev == 8 && s.wire != 0 { s.server.unlink(s.wire); cancel(mut s) }
     else if ev == 9 { tool(mut s,6) }
     else if ev == 10 { tool(mut s,5) }
     else if ev == 11 { tool(mut s,9) }

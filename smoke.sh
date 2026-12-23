@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test actual GTK pointer and keyboard input against an isolated server.
+# Test actual Blood UI pointer and keyboard input against an isolated server.
 set -euo pipefail
 cd "$(dirname "$0")"
 for cmd in Xvfb xdotool timeout pipewire pw-cli pw-link; do
@@ -19,7 +19,10 @@ cleanup() {
 trap cleanup EXIT
 
 export XDG_RUNTIME_DIR="$tmp" PIPEWIRE_RUNTIME_DIR="$tmp" PIPEWIRE_REMOTE="$tmp/pipewire-0"
-export GDK_BACKEND=x11 GSK_RENDERER=cairo GDK_SCALE=1
+# Prefer a software Vulkan driver on the isolated X server when available.
+for driver in /run/opengl-driver/share/vulkan/icd.d/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json; do
+    if [[ -f $driver ]]; then export VK_DRIVER_FILES="$driver"; break; fi
+done
 unset WAYLAND_DISPLAY DISPLAY
 Xvfb -displayfd 3 -screen 0 1360x900x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xlog" 2>&1 &
 xserver=$!

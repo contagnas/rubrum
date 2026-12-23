@@ -1,0 +1,11 @@
+namespace rubrum
+
+test "lookup ignores a recycled global ID and a handle of the wrong kind" {
+    let server = pipewire.Server.new()
+    server.objects.push(pipewire.Object { id: 5, handle: 10, kind: .Output })
+    assert server.lookup(10,.Output) is .Some(0)
+    assert server.lookup(10,.Input) is .None
+    server.objects[0] = pipewire.Object { id: 5, handle: 11, kind: .Output }
+    assert server.lookup(10,.Output) is .None
+    assert server.lookup(11,.Output) is .Some(0)
+}
