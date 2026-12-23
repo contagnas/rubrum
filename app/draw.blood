@@ -67,11 +67,32 @@ fn icon(mut canvas: canvas.Frame, x: f64, y: f64, n: Node) {
 fn role(n: Node) -> str {
     if n.media == 2 { return "MIDI" }
     if n.media == 3 { return "Video" }
+    if n.role.ends_with("/Internal") { return "Internal" }
     if n.role.contains("Sink") { return "Playback" }
     if n.role.contains("Source") { return "Capture" }
     if n.inputs == 0 { return "Output" }
     if n.outputs == 0 { return "Input" }
     "Duplex"
+}
+fn slider(mut canvas: canvas.Frame, a: Point, w: f64, volume: f64, hot: bool) {
+    let thumb = w*least(volume,1.0)
+    let percent = (least(volume,999.0)*100.0+0.5).to_u64()
+    canvas.rect(a.x,a.y-2.0,w,4.0,2.0,BORDER)
+    canvas.rect(a.x,a.y-2.0,thumb,4.0,2.0,ACCENT)
+    dot(mut canvas,a.x+thumb,a.y,if hot { 7.0 } else { 5.0 },TEXT)
+    label(mut canvas,a.x+w+13.0,a.y,46.0,12.0,600,if hot { TEXT } else { PORT_TEXT },"${percent}%")
+}
+fn volume_control(mut canvas: canvas.Frame, n: Node, s: App, h: Hit) {
+    let a = fader(n)
+    let w = track(n)
+    let hot = h.gain == n.handle || (s.drag == 4 && s.moving == n.handle)
+    canvas.rect(n.pos.x+14.0,a.y-18.0,width(n)-28.0,1.0,0.0,EDGE)
+    if s.server.volume(n.handle) is .Some(volume) {
+        label(mut canvas,n.pos.x+15.0,a.y,31.0,10.5,650,DIM,"VOL")
+        slider(mut canvas,a,w,volume,hot)
+    } else {
+        label(mut canvas,n.pos.x+16.0,a.y,width(n)-32.0,11.5,500,DIM,"Volume unavailable")
+    }
 }
 fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
     let n = g.nodes[i]
@@ -80,9 +101,10 @@ fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
     let w = width(n)
     let high = height(n)
     let accent = tint(n.media)
-    let hovering = h.node == n.handle || n.handle == s.moving
+    let hovering = h.node == n.handle || n.handle == s.moving || n.handle == s.inspect.handle
     let edge = if hovering { accent } else { BORDER }
     canvas.rect(x-1.0,y+4.0,w+2.0,high,14.0,SHADOW)
+    if n.handle == s.inspect.handle { canvas.rect(x-2.0,y-2.0,w+4.0,high+4.0,14.0,accent) }
     canvas.rect(x,y,w,high,12.0,edge)
     canvas.rect(x+1.0,y+1.0,w-2.0,high-2.0,11.0,PANEL)
     canvas.rect(x+1.0,y+1.0,w-2.0,51.0,11.0,HEADER)
@@ -95,6 +117,7 @@ fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
         dot(mut canvas,x+w-19.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
         dot(mut canvas,x+w-14.0,y+21.0+k.to_f64()*5.0,1.1,GRIP)
     }
+    if n.audio { volume_control(mut canvas,n,s,h) }
     let single = n.inputs == 0 || n.outputs == 0
     let span = if single { w } else { w*0.5 }
     for port in g.ports {
@@ -105,7 +128,15 @@ fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
         let left = if port.output { x+w-span } else { x }
         if hot { canvas.rect(left+4.0,j.y-13.0,span-8.0,26.0,6.0,shade(port.media)) }
         let tx = if port.output && !single { left+5.0 } else { left+18.0 }
-        label(mut canvas,tx,j.y,span-28.0,13.0,500,if hot { TEXT } else { PORT_TEXT },port.label)
+        let measured = port.level >= 0.0
+        let room = span-(tx-left)-(if port.output { 29.0 } else { 16.0 })
+        label(mut canvas,tx,j.y-(if measured { 3.0 } else { 0.0 }),room,13.0,500,if hot { TEXT } else { PORT_TEXT },port.label)
+        if measured {
+            canvas.rect(tx,j.y+7.0,room,3.5,1.5,BG)
+            if port.level > 0.0 {
+                canvas.rect(tx,j.y+7.0,room*port.level,3.5,1.5,if port.level >= 1.0 { TEXT } else { ACCENT })
+            }
+        }
         if port.output {
             canvas.line(x+w-21.0,j.y-3.0,x+w-18.0,j.y,1.6,DIM)
             canvas.line(x+w-21.0,j.y+3.0,x+w-18.0,j.y,1.6,DIM)
@@ -124,22 +155,91 @@ fn draw_cable(mut canvas: canvas.Frame, curves: Vec<Curve>, c: u32, selected: bo
         canvas.wire(seg.a.x,seg.a.y,seg.b.x,seg.b.y,seg.bend,if selected { 5.0 } else { 2.8 },if selected { TEXT } else { c })
     }
 }
+fn chain(mut canvas: canvas.Frame, m: Marker, ink: u32, bg: u32) {
+    let x = m.pos.x
+    let y = m.pos.y
+    let dx = m.axis.x
+    let dy = m.axis.y
+    canvas.capsule(x-7.0*dx,y-7.0*dy,x+7.0*dx,y+7.0*dy,16.0,bg)
+    for sign in [-1.0f64,1.0f64] {
+        let u = sign*dx
+        let v = sign*dy
+        canvas.capsule(x+6.0*u,y+6.0*v,x+8.0*u,y+8.0*v,10.0,ink)
+        canvas.capsule(x+6.0*u,y+6.0*v,x+8.0*u,y+8.0*v,6.4,bg)
+    }
+    canvas.line(x-6.0*dx,y-6.0*dy,x+6.0*dx,y+6.0*dy,4.4,bg)
+    canvas.line(x-7.0*dx,y-7.0*dy,x+7.0*dx,y+7.0*dy,2.0,ink)
+}
+
+fn emphasized(s: App, h: Hit, link: Link) -> bool {
+    let a = s.graph.ports[link.src].handle
+    let b = s.graph.ports[link.dst].handle
+    link.handle == s.wire || link.handle == h.wire ||
+        a == h.port || b == h.port || a == s.selected || b == s.selected
+}
+fn highlighted(s: App, h: Hit, link: Link) -> bool {
+    if emphasized(s,h,link) { return true }
+    if s.stereo && link.peer is .Some(peer) { return emphasized(s,h,s.graph.links[peer]) }
+    false
+}
+fn hardware_icon(mut canvas: canvas.Frame, x: f64, y: f64, ink: u32, fill: u32) {
+    canvas.rect(x-12.0,y-7.5,24.0,15.0,4.0,ink)
+    canvas.rect(x-10.0,y-5.5,20.0,11.0,2.0,fill)
+    dot(mut canvas,x-5.0,y,2.4,ink)
+    dot(mut canvas,x+5.0,y,1.5,ink)
+}
+fn device_header(mut canvas: canvas.Frame, g: Graph, b: Block, hot: bool) {
+    let x = b.pos.x
+    let y = b.pos.y
+    let fill = if hot { ACTIVE } else { 0x351c20u32 }
+    canvas.rect(x+1.0,y+1.0,b.w-2.0,43.0,16.0,fill)
+    canvas.rect(x+1.0,y+26.0,b.w-2.0,18.0,0.0,fill)
+    hardware_icon(mut canvas,x+32.0,y+22.5,ACCENT,fill)
+    label(mut canvas,x+55.0,y+22.0,b.w-196.0,16.0,700,TEXT,device_label(g,b.device))
+    label(mut canvas,x+b.w-122.0,y+22.0,91.0,12.0,550,WARNING,"Device #${b.device}")
+    for k in 0..3u64 {
+        dot(mut canvas,x+b.w-25.0,y+17.0+k.to_f64()*5.0,1.2,WARNING)
+        dot(mut canvas,x+b.w-20.0,y+17.0+k.to_f64()*5.0,1.2,WARNING)
+    }
+}
+
 fn draw_graph(mut canvas: canvas.Frame, s: App, h: Hit) {
     canvas.transform(s.origin.x,s.origin.y,s.scale)
     let g = s.graph
+    let device = hovered_device(g,h)
+    // Cables pass over the device background and under the actual cards.
+    canvas.band(1)
+    for i in g.order {
+        let b = g.blocks[i]
+        if b.device == 0 { continue }
+        let hot = device == b.device || s.moving == b.handle
+        canvas.rect(b.pos.x,b.pos.y,b.w,b.h,17.0,if hot { ACCENT } else { 0x7b3940u32 })
+        canvas.rect(b.pos.x+1.0,b.pos.y+1.0,b.w-2.0,b.h-2.0,16.0,0x181415)
+        device_header(mut canvas,g,b,hot)
+    }
+    canvas.band(2)
     // Draw emphasized wires last so they remain traceable through crossings.
     for pass in 0..2u64 {
         for link in g.links {
-            let a = g.ports[link.src].handle
-            let b = g.ports[link.dst].handle
-            let hot = link.handle == s.wire || link.handle == h.wire ||
-                a == h.port || b == h.port || a == s.selected || b == s.selected
+            let hot = highlighted(s,h,link)
             if hot == (pass == 1) { draw_cable(mut canvas,link_path(g,link),tint(g.ports[link.src].media),hot) }
         }
     }
-    for i in 0..g.nodes.len() {
-        canvas.band(1+std.num.min<u32>(i.to_u32(),251))
-        node(mut canvas,g,i,h,s)
+    if s.stereo {
+        canvas.band(3)
+        for i in 0..g.links.len() {
+            let peer = g.links[i].peer ?? continue
+            if peer <= i { continue }
+            let m = pair_marker(g,g.links[i],g.links[peer])
+            let hot = highlighted(s,h,g.links[i])
+            let bg = if hot { ACTIVE } else { BG }
+            chain(mut canvas,m,if hot { TEXT } else { ACCENT },bg)
+        }
+    }
+    for k in 0..g.order.len() {
+        let b = g.blocks[g.order[k]]
+        canvas.band(4+std.num.min<u32>(k.to_u32(),248))
+        for i in b.members { node(mut canvas,g,i,h,s) }
     }
     if port_index(g,s.selected) is .Some(ix) {
         canvas.band(253)
@@ -151,7 +251,7 @@ fn draw_graph(mut canvas: canvas.Frame, s: App, h: Hit) {
     }
     canvas.transform(0.0,0.0,1.0)
 }
-fn header(mut canvas: canvas.Frame, s: App, h: Hit, online: bool) {
+fn header(mut canvas: canvas.Frame, s: App, h: Hit) {
     canvas.rect(0.0,0.0,s.w,TOP,0.0,BAR)
     canvas.rect(0.0,TOP-1.0,s.w,1.0,0.0,EDGE)
     canvas.rect(20.0,16.0,32.0,32.0,9.0,ACCENT)
@@ -159,26 +259,25 @@ fn header(mut canvas: canvas.Frame, s: App, h: Hit, online: bool) {
     dot(mut canvas,27.0,38.0,3.1,BG)
     dot(mut canvas,45.0,26.0,3.1,BG)
     label(mut canvas,63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")
-    if s.w > 815.0 {
-        canvas.rect(180.0,21.0,1.0,22.0,0.0,EDGE)
-        dot(mut canvas,200.0,32.0,4.0,if online { ACCENT } else { GRIP })
-        label(mut canvas,212.0,32.0,100.0,13.0,500,DIM,if online { "PipeWire" } else { "Offline" })
-    }
-    let x = s.w-502.0
-    canvas.rect(x-3.0,12.0,318.0,40.0,10.0,BG)
+    let x = tab_left(s)
+    let w = tab_width(s)
+    canvas.rect(x-3.0,12.0,4.0*w+6.0,40.0,10.0,BG)
     let names: [str; 4] = ["All", "Audio", "MIDI", "Video"]
     for i in 0..4u64 {
-        let a = x+i.to_f64()*78.0
+        let a = x+i.to_f64()*w
         let k = i.to_u32()
         if k == s.filter {
-            canvas.rect(a,15.0,78.0,34.0,7.0,ACCENT)
-            canvas.rect(a+1.0,16.0,76.0,32.0,6.0,ACTIVE)
+            canvas.rect(a,15.0,w,34.0,7.0,ACCENT)
+            canvas.rect(a+1.0,16.0,w-2.0,32.0,6.0,ACTIVE)
         } else if h.control == k+1 {
-            canvas.rect(a,15.0,78.0,34.0,7.0,HEADER)
+            canvas.rect(a,15.0,w,34.0,7.0,HEADER)
         }
-        if i != 0 { dot(mut canvas,a+15.0,32.0,3.5,tint(k)) }
-        label(mut canvas,a+(if i == 0 { 30.0 } else { 26.0 }),32.0,50.0,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
+        if i != 0 && w > 56.0 { dot(mut canvas,a+15.0,32.0,3.5,tint(k)) }
+        let inset = if i == 0 { w*0.5-9.0 } else if w > 56.0 { 26.0 } else { 9.0 }
+        label(mut canvas,a+inset,32.0,w-inset,13.0,600,if k == s.filter { TEXT } else { DIM },names[i])
     }
+    group_button(mut canvas,s.w-350.0,32.0,s.grouped,h.control == 11)
+    stereo_button(mut canvas,s.w-248.0,32.0,s.stereo,h.control == 10)
     let left = s.w-170.0
     canvas.rect(left,14.0,106.0,36.0,8.0,if h.control == 5 { HOVER } else { BUTTON })
     for i in 0..2u64 {
@@ -198,57 +297,134 @@ fn header(mut canvas: canvas.Frame, s: App, h: Hit, online: bool) {
     }
 }
 fn hint(s: App, h: Hit) -> str {
+    if s.server.warning != "" { return s.server.warning.clone() }
     if s.message != "" { return s.message.clone() }
     if s.selected != 0 { return "Choose the opposite port to toggle a link   ·   Esc cancels" }
-    if s.wire != 0 { return "Link selected   ·   Delete disconnects   ·   Esc cancels" }
-    if h.wire != 0 { return "Click to select   ·   Right-click to disconnect" }
+    if s.wire != 0 || h.wire != 0 {
+        let target = if s.wire != 0 { s.wire } else { h.wire }
+        for l in s.graph.links {
+            if l.handle == target && s.stereo && l.peer is .Some(_) { return "Stereo pair   ·   Disconnecting removes both channels" }
+        }
+        if s.wire != 0 { return "Link selected   ·   Delete disconnects   ·   Esc cancels" }
+        return "Click to select   ·   Right-click to disconnect"
+    }
+    if h.master || s.drag == 5 {
+        let i = s.server.lookup(s.master,.Node) ?? return ""
+        return "Default output   ·   ${s.server.objects[i].label}"
+    }
+    if h.control == INSPECT_BALANCE || s.drag == 7 { return "Balance   ·   Drag toward the louder side or click the center to reset" }
+    if h.control == INSPECT_MUTE { return "Toggle mute on the selected node" }
+    if h.control == INSPECT_GAIN || s.drag == 6 { return "Drag to set volume for the selected node" }
+    if h.control == INSPECT_CLOSE { return "Close details   ·   Esc" }
+    if s.mouse.y >= canvas_bottom(s) && s.mouse.y < footer_top(s) { return "Scroll to browse properties" }
+    if h.control == 11 {
+        return if s.grouped { "Device grouping on   ·   Click to separate nodes" } else { "Device grouping off   ·   Click to group nodes by device" }
+    }
+    if h.control == 10 { return "Stereo lock   ·   Patch and disconnect L/R together" }
+    if h.gain != 0 || s.drag == 4 { return "Drag to set volume for all routes on this node" }
     if h.control == 5 { return "Arrange nodes automatically   ·   A" }
     if h.control == 6 { return "Fit all nodes to window   ·   F" }
-    if h.control == 8 { return "Reset zoom to 100%" }
-    if port_index(s.graph,h.port) is .Some(i) {
-        let p = s.graph.ports[i]
-        return "${s.graph.nodes[p.node].label}  /  ${p.label}  ·  #${p.id}"
+    if h.control == 7 { return "Zoom out   ·   −" }
+    if h.control == 8 { return "Reset zoom to 100%   ·   1" }
+    if h.control == 9 { return "Zoom in   ·   +" }
+    ""
+}
+
+// Keep levels and device identity readable even if the name is long.
+fn hover_info(g: Graph, h: Hit) -> Option<(str,str)> {
+    let device = hovered_device(g,h)
+    if port_index(g,h.port) is .Some(i) {
+        let p = g.ports[i]
+        let name = "${g.nodes[p.node].label}  /  ${p.label}"
+        let detail = "Port #${p.id}"
+        if p.level >= 0.0 {
+            let source = if p.output { "Peak" } else { "Incoming peak" }
+            let db = std.f64.round((p.level-1.0)*60.0).to_i32()
+            let value = if p.level == 0.0 { "below −60" } else { "${db}" }
+            detail = "${source} ${value} dBFS  ·  ${detail}"
+        }
+        if device != 0 { detail = "${detail}  ·  ${device_label(g,device)}  ·  Device #${device}" }
+        return .Some((name,detail))
     }
     if h.node != 0 {
-        for n in s.graph.nodes { if n.handle == h.node { return "${n.label}  ·  Drag to move" } }
+        for n in g.nodes {
+            if n.handle != h.node { continue }
+            let detail = if device == 0 { "Node #${n.id}  ·  Click for details or drag to move" } else { "Node #${n.id}  ·  ${device_label(g,device)}  ·  Device #${device}" }
+            return .Some((n.label.clone(),detail))
+        }
     }
-    "Drag ports to patch   ·   Drag canvas to pan   ·   Scroll to zoom"
+    if h.block != 0 && device != 0 {
+        return .Some((device_label(g,device),"Device #${device}  ·  Click for details or drag to move"))
+    }
+    .None
+}
+priv fn toggle_bg(mut canvas: canvas.Frame, x: f64, y: f64, w: f64, enabled: bool, hot: bool) -> u32 {
+    let bg = if enabled { ACTIVE } else if hot { HOVER } else { BUTTON }
+    canvas.rect(x,y-18.0,w,36.0,8.0,if enabled { ACCENT } else { bg })
+    canvas.rect(x+1.0,y-17.0,w-2.0,34.0,7.0,bg)
+    bg
+}
+priv fn group_button(mut canvas: canvas.Frame, x: f64, y: f64, enabled: bool, hot: bool) {
+    let bg = toggle_bg(mut canvas,x,y,94.0,enabled,hot)
+    let ink = if enabled || hot { TEXT } else { DIM }
+    hardware_icon(mut canvas,x+22.0,y,if enabled { ACCENT } else { ink },bg)
+    label(mut canvas,x+42.0,y,50.0,13.0,600,ink,"Group")
+}
+priv fn stereo_button(mut canvas: canvas.Frame, x: f64, y: f64, enabled: bool, hot: bool) {
+    let bg = toggle_bg(mut canvas,x,y,70.0,enabled,hot)
+    let ink = if enabled || hot { TEXT } else { DIM }
+    label(mut canvas,x+10.0,y,12.0,13.0,700,ink,"L")
+    label(mut canvas,x+51.0,y,12.0,13.0,700,ink,"R")
+    let symbol = Marker { pos: Point { x: x+35.0, y }, axis: Point { x: 1.0 } }
+    chain(mut canvas,symbol,if enabled { ACCENT } else { ink },bg)
+}
+
+fn zoom_widget(mut canvas: canvas.Frame, s: App, h: Hit) {
+    let x = zoom_left(s)
+    let y = footer_top(s)+FOOT*0.5
+    let percent = (s.scale*100.0+0.5).to_u64()
+    canvas.rect(x,y-17.0,120.0,34.0,8.0,BUTTON)
+    if h.control == 7 { canvas.rect(x,y-17.0,34.0,34.0,8.0,HOVER) }
+    if h.control == 8 { canvas.rect(x+34.0,y-17.0,52.0,34.0,7.0,HOVER) }
+    if h.control == 9 { canvas.rect(x+86.0,y-17.0,34.0,34.0,8.0,HOVER) }
+    canvas.rect(x+11.0,y-1.0,12.0,2.0,1.0,TEXT)
+    canvas.rect(x+97.0,y-1.0,12.0,2.0,1.0,TEXT)
+    canvas.rect(x+102.0,y-6.0,2.0,12.0,1.0,TEXT)
+    let offset = if percent >= 100 { 41.0 } else if percent >= 10 { 45.0 } else { 49.0 }
+    label(mut canvas,x+offset,y,44.0,12.5,600,TEXT,"${percent}%")
 }
 fn footer(mut canvas: canvas.Frame, s: App, h: Hit) {
-    let y = s.h-FOOT/2.0
-    canvas.rect(0.0,s.h-FOOT,s.w,FOOT,0.0,BAR)
-    canvas.rect(0.0,s.h-FOOT,s.w,1.0,0.0,EDGE)
-    label(mut canvas,20.0,y,192.0,12.5,600,TEXT,"${s.graph.nodes.len()} nodes    /    ${s.graph.links.len()} links")
-    let msg = s.server.warning
-    if msg != "" { label(mut canvas,198.0,y,s.w-350.0,13.0,500,WARNING,msg) }
-    else { label(mut canvas,198.0,y,s.w-350.0,12.5,450,DIM,hint(s,h)) }
-    let percent = (s.scale*100.0+0.5).to_u64()
-    label(mut canvas,s.w-93.0,y,48.0,12.5,600,if h.control == 8 { ACCENT } else { TEXT },"${percent}%")
-    canvas.line(s.w-123.0,y,s.w-113.0,y,1.8,if h.control == 7 { ACCENT } else { TEXT })
-    let c = if h.control == 9 { ACCENT } else { TEXT }
-    canvas.line(s.w-39.0,y,s.w-29.0,y,1.8,c)
-    canvas.line(s.w-34.0,y-5.0,s.w-34.0,y+5.0,1.8,c)
+    let top = footer_top(s)
+    let a = master_fader(s)
+    canvas.rect(0.0,top,s.w,FOOT,0.0,BAR)
+    canvas.rect(0.0,top,s.w,1.0,0.0,EDGE)
+    let error = s.server.warning != "" || s.message != ""
+    zoom_widget(mut canvas,s,h)
+    let split = if s.master == 0 { zoom_left(s)-8.0 } else { a.x-least(160.0,s.w*0.14) }
+    if !error && s.selected == 0 && s.drag != 4 && s.drag != 5 && hover_info(s.graph,h) is .Some(info) {
+        let (title,detail) = info
+        label(mut canvas,20.0,a.y-8.0,split-36.0,12.5,600,TEXT,title)
+        label(mut canvas,20.0,a.y+8.0,split-36.0,11.5,500,DIM,detail)
+    } else {
+        label(mut canvas,20.0,a.y,split-36.0,12.5,500,if error { WARNING } else { PORT_TEXT },hint(s,h))
+    }
+    if s.master == 0 { return }
+    let index = s.server.lookup(s.master,.Node) ?? return
+    let volume = s.server.volume(s.master) ?? return
+    canvas.rect(split,a.y-13.0,1.0,26.0,0.0,EDGE)
+    label(mut canvas,split+16.0,a.y-7.0,a.x-split-32.0,12.5,650,TEXT,"Master")
+    label(mut canvas,split+16.0,a.y+8.0,a.x-split-32.0,11.5,500,DIM,s.server.objects[index].label)
+    slider(mut canvas,a,master_track(s),volume,h.master || s.drag == 5)
 }
 fn render(s: App, mut win: ui.Window) needs { ui.WindowHost } {
     if s.w < 1.0 || s.h < 1.0 { return }
     let h = hit(s)
     let online = s.server.online
-    let interactive = h.port != 0 || h.control != 0 || h.wire != 0 || h.node != 0
+    let interactive = h.master || h.gain != 0 || h.port != 0 || h.control != 0 || h.wire != 0 || h.block != 0
     let _ = win.set_cursor(if interactive { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
     let canvas = canvas.Frame.new(s.w,s.h)
     canvas.rect(0.0,0.0,s.w,s.h,0.0,BG)
-    let gap = most(12.0,22.0*s.scale)
-    let u = s.origin.x - std.f64.floor(s.origin.x/gap)*gap
-    loop {
-        if u >= s.w { break }
-        let v = s.origin.y - std.f64.floor(s.origin.y/gap)*gap
-        loop {
-            if v >= s.h { break }
-            canvas.rect(std.f64.round(u),std.f64.round(v),1.6,1.6,0.0,GRID)
-            v += gap
-        }
-        u += gap
-    }
+    canvas.dot_grid(s.origin.x,s.origin.y,most(12.0,22.0*s.scale),GRID)
     if s.graph.nodes.len() == 0 {
         let x = s.w*0.5-152.0
         let y = s.h*0.5
@@ -256,7 +432,8 @@ fn render(s: App, mut win: ui.Window) needs { ui.WindowHost } {
         label(mut canvas,x,y+32.0,410.0,14.0,450,DIM,if online { "Try All or connect another device." } else { "Start the audio server. Rubrum retries automatically." })
     } else { draw_graph(mut canvas,s,h) }
     canvas.band(254)
-    header(mut canvas,s,h,online)
+    header(mut canvas,s,h)
+    if s.inspect.handle != 0 { draw_inspector(mut canvas,s,h) }
     footer(mut canvas,s,h)
     canvas.present(win)
 }

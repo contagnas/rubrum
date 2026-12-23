@@ -1,0 +1,185 @@
+namespace pipewire
+
+// One passive filter per source avoids tying unrelated devices to one
+// graph clock. Its input ports are private to the meter, one per output.
+struct Meter {
+    filter: u64 = 0
+    data: u64 = 0
+    taps: Vec<Tap> = []
+}
+@derive(Copy)
+struct Tap {
+    handle: u32
+    id: u32
+    proxy: u64 = 0
+    input: u32 = 0
+    connected: bool = false
+    level: f64 = 0.0
+}
+
+fn close_meter(m: Meter) needs { Pw } {
+    for tap in m.taps { if tap.proxy != 0 { Pw.destroy(tap.proxy) } }
+    if m.filter != 0 { Pw.filter_destroy(m.filter) }
+}
+fn close_mixer(m: Mixer) needs { Pw } {
+    close_meter(m.meter)
+    if m.proxy != 0 { Pw.destroy(m.proxy) }
+}
+
+@repr(C)
+@derive(Copy)
+struct SpaBuffer { metas: u32, count: u32, metadata: u64, planes: u64 }
+@repr(C)
+@derive(Copy)
+struct SpaData { kind: u32, flags: u32, fd: i64, map_offset: u32, capacity: u32, samples: u64, chunk: u64 }
+@repr(C)
+@derive(Copy)
+struct SpaChunk { offset: u32, size: u32, stride: i32, flags: u32 }
+
+fn peak(buffer: u64) -> f32 needs { std.Unsafe } {
+    // pw_buffer starts with a pointer to spa_buffer.
+    let addr = std.ffi.Ptr.from_raw<u64>(buffer).read()
+    if addr == 0 { return 0.0 }
+    let b = std.ffi.Ptr.from_raw<SpaBuffer>(addr).read()
+    if b.count == 0 || b.planes == 0 { return 0.0 }
+    let d = std.ffi.Ptr.from_raw<SpaData>(b.planes).read()
+    if d.samples == 0 || d.chunk == 0 || d.capacity == 0 { return 0.0 }
+    let chunk = std.ffi.Ptr.from_raw<SpaChunk>(d.chunk).read()
+    if (chunk.flags & 3u32) != 0 { return 0.0 }
+    let offset = chunk.offset % d.capacity
+    if offset%4 != 0 { return 0.0 }
+    let samples = std.ffi.Ptr.from_raw<f32>(d.samples+offset.to_u64())
+    let count = std.num.min<u32>(chunk.size,d.capacity-offset)/4
+    let high = 0.0f32
+    for i in 0..count.to_u64() {
+        let v = std.f32.abs(samples.read_at(i))
+        if v > high && v.is_finite() { high = v }
+    }
+    high
+}
+
+// No RT_PROCESS flag. The main loop calls this during iterate(). Each
+// slot accumulates one peak until the next UI frame. Retain no samples.
+@c_fn("blood_pw_process")
+pub fn on_process(data: u64, _position: u64) {
+    provide { Pw, std.Unsafe } {
+        let slots = std.ffi.MutPtr.from_raw<u64>(data)
+        for i in 0..slots.read() {
+            let port = slots.read_at(1+2*i)
+            let buffer = Pw.dequeue(port)
+            if buffer == 0 { continue }
+            let value = peak(buffer).to_bits().to_u64()
+            let _ = Pw.recycle(port,buffer)
+            if value > slots.read_at(2+2*i) { slots.write_at(2+2*i,value) }
+        }
+    }
+}
+
+fn open_meter(core: u64, mut m: Meter) -> bool needs { Pw, std.Unsafe } {
+    let props = Pw.props(c"node.name=rubrum.levels node.passive=true stream.monitor=true media.category=Monitor node.virtual=true node.autoconnect=false node.want-driver=false media.class=Stream/Input/Audio media.role=DSP")
+    if props == 0 { return false }
+    m.filter = Pw.filter(core,c"Rubrum levels",props)
+    if m.filter == 0 { return false }
+    // Keep the hook, pw_filter_events and (port, peak) slots in the first
+    // port's user data. All ports live for the lifetime of this filter.
+    let table = HOOK+10
+    let size = table+1+2*m.taps.len()
+    for i in 0..m.taps.len() {
+        let port_props = properties("format.dsp=\"32 bit float mono audio\" port.name=peak_${m.taps[i].handle}")
+        if port_props == 0 { return false }
+        let port = Pw.add_port(m.filter,0,1,if i == 0 { size*8 } else { 8u64 },port_props,0,0)
+        if port == 0 { return false }
+        if i == 0 {
+            m.data = port
+            let mem = std.ffi.MutPtr.from_raw<u64>(port)
+            for k in 0..size { mem.write_at(k,0) }
+            mem.write_at(HOOK+7,Pw.on_process().raw())
+            mem.write_at(table,m.taps.len())
+        }
+        std.ffi.MutPtr.from_raw<u64>(m.data).write_at(table+1+2*i,port)
+    }
+    let mem = std.ffi.MutPtr.from_raw<u64>(m.data)
+    m.data = mem.add(table).raw()
+    Pw.filter_listener(m.filter,mem.raw(),mem.add(HOOK).raw(),m.data)
+    Pw.filter_connect(m.filter,0,0,0) >= 0
+}
+
+fn sync_meter(mut m: Meter, objects: Vec<Object>, core: u64, owner: u32) needs { Pw, std.Unsafe } {
+    let taps: Vec<Tap> = []
+    for o in objects {
+        if o.owner == owner && o.kind == Kind.Output && o.detail == "32 bit float mono audio" {
+            taps.push(Tap { handle: o.handle, id: o.id })
+        }
+    }
+    let same = taps.len() == m.taps.len() && (for i in 0..taps.len() {
+        if taps[i].handle != m.taps[i].handle { break false }
+    } else { true })
+    if !same {
+        close_meter(m)
+        m = Meter { taps: move taps }
+        if m.taps.len() > 0 && !open_meter(core,mut m) {
+            close_meter(m)
+            m.filter = 0
+            m.data = 0
+        }
+        return
+    }
+    if m.filter == 0 { return }
+    // Wait for the server to publish our filter's input ports.
+    let sink = Pw.filter_id(m.filter)
+    for tap in mut m.taps {
+        if tap.proxy != 0 {
+            // A factory proxy alone does not mean the server accepted the
+            // link. A removed or denied meter must not report silence.
+            tap.connected = for link in objects {
+                if link.kind == Kind.Link && link.output == tap.id && link.input == tap.input { break true }
+            } else { false }
+            continue
+        }
+        for input in objects {
+            if input.owner != sink || input.kind != Kind.Input || input.label != "peak_${tap.handle}" { continue }
+            let props = properties("object.linger=false link.passive=true link.output.node=${owner} link.output.port=${tap.id} link.input.node=${sink} link.input.port=${input.id}")
+            if props == 0 { break }
+            tap.input = input.id
+            tap.proxy = Pw.create(core,c"link-factory",c"PipeWire:Interface:Link",3,props,0)
+            Pw.free(props)
+            break
+        }
+    }
+}
+
+// 60 dB of range, instant attack, 120 dB/s release.
+fn meter_level(value: f64, last: f64, elapsed: f64) -> f64 {
+    let target = if value <= 0.001 { 0.0 } else if value >= 1.0 { 1.0 } else { 1.0+std.f64.log10(value)/3.0 }
+    let falling = last-elapsed*2.0
+    if target >= falling { target } else { falling }
+}
+test "silence drains the peak and full scale saturates" {
+    assert meter_level(0.0,1.0,0.25) == 0.5
+    assert meter_level(0.0,0.2,0.25) == 0.0
+    assert meter_level(1.2,0.0,0.05) == 1.0
+    assert meter_level(0.01,0.0,0.05) > 0.33 && meter_level(0.01,0.0,0.05) < 0.34
+}
+fn read_levels(mut p: Server) needs { std.Unsafe } {
+    if p.now < p.sampled+30000000 { return }
+    let elapsed = (p.now-p.sampled).to_f64()/1000000000.0
+    p.sampled = p.now
+    for m in mut p.mixers {
+        if m.meter.data == 0 { continue }
+        let slots = std.ffi.MutPtr.from_raw<u64>(m.meter.data)
+        for i in 0..m.meter.taps.len() {
+            let peak = std.f32.from_bits(slots.read_at(2+2*i).to_u32())
+            slots.write_at(2+2*i,0)
+            let last = m.meter.taps[i].level
+            let level = meter_level(peak.to_f64(),last,elapsed)
+            if level != last { p.audio_changed = true }
+            m.meter.taps[i].level = level
+        }
+    }
+}
+pub fn Server.level(p: Server, output: u32) -> Option<f64> {
+    for m in p.mixers {
+        for t in m.meter.taps { if t.handle == output && t.connected { return .Some(t.level) } }
+    }
+    .None
+}

@@ -1,0 +1,334 @@
+namespace pipewire
+
+// SPA_PARAM_Props, spa/utils/type.h and spa/param/props.h.
+const PROPS: u32 = 2
+const OBJECT_PROPS: u32 = 0x40002
+const VOLUME: u32 = 0x10003
+const MUTE: u32 = 0x10004
+const BOOL: u32 = 2
+const CHANNEL_VOLUMES: u32 = 0x10008
+const CHANNEL_MAP: u32 = 0x1000b
+const ID: u32 = 3
+const FRONT_LEFT: u32 = 3
+const FRONT_RIGHT: u32 = 4
+const FLOAT: u32 = 6
+const ARRAY: u32 = 13
+const OBJECT: u32 = 15
+
+struct Gain {
+    key: u32 = 0
+    balance: Vec<f32> = []
+    peak: f32 = 0.0
+    muted: Option<bool> = .None
+    stereo: bool = false
+}
+struct Mixer {
+    handle: u32
+    proxy: u64
+    audio: bool = false
+    gain: Gain = Gain {}
+    meter: Meter = Meter {}
+}
+
+// The first two words are the pod's byte size (excluding itself) and type.
+// Each property has a key, flags, then a value pod padded to eight bytes.
+fn decode_gain(words: [u32]) -> Gain {
+    let g = Gain {}
+    if words.len() < 4 || words[1] != OBJECT || words[2] != OBJECT_PROPS { return g }
+    let at = 4u64
+    while at+4 <= words.len() {
+        let key = words[at]
+        let readonly = (words[at+1] & 1u32) != 0
+        let bytes = words[at+2].to_u64()
+        let kind = words[at+3]
+        at += 4
+        let end = at + (bytes+7)/8*2
+        if end > words.len() { return Gain {} }
+        if key == CHANNEL_MAP && kind == ARRAY && bytes == 16 && words[at] == 4 && words[at+1] == ID {
+            g.stereo = words[at+2] == FRONT_LEFT && words[at+3] == FRONT_RIGHT
+        }
+        if readonly { at = end; continue }
+        if key == MUTE && kind == BOOL && bytes == 4 { g.muted = .Some(words[at] != 0) }
+        if g.key != CHANNEL_VOLUMES && key == VOLUME && kind == FLOAT && bytes == 4 {
+            let v = std.f32.from_bits(words[at])
+            if v.is_finite() && v >= 0.0 { g.key = key; g.peak = v }
+        }
+        if key == CHANNEL_VOLUMES && kind == ARRAY && bytes >= 12 && bytes%4 == 0 &&
+                words[at] == 4 && words[at+1] == FLOAT {
+            let channels = Gain { key, muted: g.muted, stereo: g.stereo }
+            for i in (at+2)..(at+bytes/4) {
+                let v = std.f32.from_bits(words[i])
+                if !v.is_finite() || v < 0.0 { return Gain {} }
+                channels.balance.push(v)
+                if v > channels.peak { channels.peak = v }
+            }
+            if channels.peak > 0.0 {
+                for v in mut channels.balance { v /= channels.peak }
+            } else {
+                for v in mut channels.balance { v = 1.0 }
+            }
+            g = move channels
+        }
+        at = end
+    }
+    move g
+}
+
+// Preserve the previous channel ratios when a drag crosses zero.
+fn update_gain(mut old: Gain, gain: Gain) {
+    if gain.peak == 0.0 && gain.key == old.key && gain.balance.len() == old.balance.len() {
+        old.peak = 0.0
+        old.muted = gain.muted
+        old.stereo = gain.stereo
+    } else { old = gain.clone() }
+}
+
+// Use a cubic fader taper. Scale all channels together, retaining balance.
+fn encode_gain(g: Gain, level: f64) -> Vec<u32> {
+    let volume = (level*level*level).to_f32()
+    let pod: Vec<u32> = [0,OBJECT,OBJECT_PROPS,PROPS,g.key,0]
+    if g.key == CHANNEL_VOLUMES {
+        pod.push(8u32+4u32*g.balance.len().to_u32())
+        pod.push(ARRAY)
+        pod.push(4)
+        pod.push(FLOAT)
+        for ratio in g.balance { pod.push((volume*ratio).to_bits()) }
+    } else {
+        pod.push(4)
+        pod.push(FLOAT)
+        pod.push(volume.to_bits())
+    }
+    if pod.len()%2 != 0 { pod.push(0) }
+    pod[0] = (pod.len().to_u32()-2)*4
+    move pod
+}
+
+test "faders preserve balance through silence and pad odd channel counts" {
+    let g = Gain { key: CHANNEL_VOLUMES, balance: [0.5,1.0,0.0], peak: 1.0 }
+    let pod = encode_gain(g,0.5)
+    assert pod[0] == 48
+    let result = decode_gain(pod)
+    assert result.balance.len() == 3 && result.balance[0] == 0.5 && result.peak == 0.125
+    assert result.balance[2] == 0.0
+    update_gain(mut result,decode_gain(encode_gain(g,0.0)))
+    assert result.peak == 0.0 && result.balance[0] == 0.5
+    assert encode_gain(result,0.5) == pod
+    pod[6] = 400
+    assert decode_gain(pod).key == 0
+    assert decode_gain(encode_gain(Gain { key: VOLUME },1.0)).peak == 1.0
+}
+
+test "prefer channel gain to scalar, skipping read-only controls" {
+    let props: Vec<u32> = [64,OBJECT,OBJECT_PROPS,PROPS,
+        VOLUME,0,4,FLOAT,1.0f32.to_bits(),0,
+        CHANNEL_VOLUMES,0,16,ARRAY,4,FLOAT,0.25f32.to_bits(),0.5f32.to_bits()]
+    assert decode_gain(props).peak == 0.5
+    props[11] = 1
+    assert decode_gain(props).peak == 1.0
+    props[5] = 1
+    assert decode_gain(props).key == 0
+}
+
+@c_fn("blood_pw_param")
+pub fn on_param(data: u64, _seq: i32, id: u32, _index: u32, _next: u32, pod: u64) {
+    if id != PROPS || pod == 0 { return }
+    provide { std.Unsafe } {
+        let info = std.ffi.Ptr.from_raw<u64>(data)
+        let ptr = std.ffi.Ptr.from_raw<u32>(pod)
+        let size = ptr.read().to_u64()
+        if size > 1048576 || size%4 != 0 { return }
+        let words: Vec<u32> = []
+        for i in 0..(2+size/4) { words.push(ptr.read_at(i)) }
+        enqueue(info.read(),Event { kind: PW_GAIN, id: info.read_at(1).to_u32(), gain: decode_gain(words) })
+    }
+}
+
+fn bind_node(p: Server, n: Object, audio: bool) -> u64 needs { Pw, std.Unsafe } {
+    // pw_node_events and the listener context live in the proxy allocation.
+    let proxy = Pw.bind(p.registry,n.id,c"PipeWire:Interface:Node",3,(HOOK+6)*8)
+    if proxy == 0 { return 0 }
+    let mem = Pw.proxy_data(proxy)
+    for i in 0..(HOOK+6) { mem.write_at(i,0) }
+    mem.write_at(HOOK+1,Pw.on_info().raw())
+    mem.write_at(HOOK+2,Pw.on_param().raw())
+    mem.write_at(HOOK+3,p.queue)
+    mem.write_at(HOOK+4,n.handle.to_u64())
+    mem.write_at(HOOK+5,6)
+    if Pw.node_listener(proxy,mem.raw(),mem.add(HOOK).raw(),mem.add(HOOK+3).raw()) < 0 ||
+            (audio && n.writable && Pw.subscribe_params(proxy,[PROPS],1) < 0) {
+        Pw.destroy(proxy)
+        return 0
+    }
+    proxy
+}
+
+fn sync_audio(mut p: Server) needs { Pw, std.Unsafe } {
+    let i = 0u64
+    while i < p.mixers.len() {
+        if p.lookup(p.mixers[i].handle,.Node) is .Some(_) { i += 1; continue }
+        let m = p.mixers.remove(i) ?? break
+        close_mixer(m)
+    }
+    for n in p.objects {
+        if n.kind != Kind.Node { continue }
+        let existing = for j in 0..p.mixers.len() {
+            if p.mixers[j].handle == n.handle { break Option.Some(j) }
+        } else { Option.None }
+        let audio = false
+        let visible = false
+        for port in p.objects {
+            if port.owner != n.id { continue }
+            visible = true
+            if port.detail.contains("audio") { audio = true; break }
+        }
+        if existing is .Some(j) {
+            // A control port may appear before the first audio port.
+            if audio && !p.mixers[j].audio && n.writable && p.mixers[j].proxy != 0 {
+                let _ = Pw.subscribe_params(p.mixers[j].proxy,[PROPS],1)
+                p.mixers[j].audio = true
+            }
+            sync_meter(mut p.mixers[j].meter,p.objects,p.core,n.id)
+        } else if visible {
+            let proxy = bind_node(p,n,audio)
+            let meter = Meter {}
+            sync_meter(mut meter,p.objects,p.core,n.id)
+            p.mixers.push(Mixer { handle: n.handle, proxy, audio, meter: move meter })
+        }
+    }
+}
+
+// Change the quieter side only. Balance ranges from -1 (left) to +1
+// (right) and never raises the peak gain, even with an amplified node.
+fn stereo_gain(g: Gain) -> bool { g.stereo && g.balance.len() == 2 && g.key == CHANNEL_VOLUMES }
+pub fn Server.balance(p: Server, handle: u32) -> Option<f64> {
+    for m in p.mixers {
+        if m.handle == handle && stereo_gain(m.gain) {
+            return .Some((m.gain.balance[1]-m.gain.balance[0]).to_f64())
+        }
+    }
+    .None
+}
+pub fn Server.set_balance(mut p: Server, handle: u32, pan: f64) needs { Pw } {
+    if !(pan >= -1.0 && pan <= 1.0) { return }
+    for m in mut p.mixers {
+        if m.handle != handle || !stereo_gain(m.gain) { continue }
+        let g = m.gain.clone()
+        g.balance[0] = if pan > 0.0 { (1.0-pan).to_f32() } else { 1.0f32 }
+        g.balance[1] = if pan < 0.0 { (1.0+pan).to_f32() } else { 1.0f32 }
+        if g.peak == 0.0 {
+            // As with a volume drag through zero, remember the ratios
+            // locally until the channels become audible again.
+            m.gain = move g
+            return
+        }
+        let pod = encode_gain(g,std.f64.cbrt(g.peak.to_f64()))
+        if Pw.set_param(m.proxy,PROPS,0,pod) < 0 { warn(mut p,"Cannot set balance") }
+        return
+    }
+}
+
+test "balance requires a known stereo map and writable channel volumes" {
+    let words: Vec<u32> = [72,OBJECT,OBJECT_PROPS,PROPS,
+        CHANNEL_MAP,1,16,ARRAY,4,ID,FRONT_LEFT,FRONT_RIGHT,
+        CHANNEL_VOLUMES,0,16,ARRAY,4,FLOAT,1.0f32.to_bits(),0]
+    assert stereo_gain(decode_gain(words))
+    words[11] = 5
+    assert !stereo_gain(decode_gain(words))
+    words[11] = FRONT_RIGHT
+    words[13] = 1
+    assert !stereo_gain(decode_gain(words))
+}
+
+pub fn Server.muted(p: Server, handle: u32) -> Option<bool> {
+    for m in p.mixers { if m.handle == handle { return m.gain.muted } }
+    .None
+}
+fn encode_mute(muted: bool) -> Vec<u32> {
+    [32,OBJECT,OBJECT_PROPS,PROPS,MUTE,0,4,BOOL,if muted { 1u32 } else { 0u32 },0]
+}
+pub fn Server.set_mute(mut p: Server, handle: u32, muted: bool) needs { Pw } {
+    for m in p.mixers {
+        if m.handle != handle || m.gain.muted is .None { continue }
+        let pod = encode_mute(muted)
+        if Pw.set_param(m.proxy,PROPS,0,pod) < 0 { warn(mut p,"Cannot set mute") }
+        return
+    }
+}
+
+test "mute is independent of channel gain and respects read-only flags" {
+    let pod = encode_mute(true)
+    assert decode_gain(pod).muted is .Some(true)
+    pod[5] = 1
+    assert decode_gain(pod).muted is .None
+    let mixed: Vec<u32> = [64,OBJECT,OBJECT_PROPS,PROPS,
+        CHANNEL_VOLUMES,0,16,ARRAY,4,FLOAT,0,0,MUTE,0,4,BOOL,1,0]
+    let g = Gain { key: CHANNEL_VOLUMES, balance: [1.0,0.25] }
+    update_gain(mut g,decode_gain(mixed))
+    assert g.muted is .Some(true) && g.balance[1] == 0.25
+}
+
+pub fn Server.volume(p: Server, handle: u32) -> Option<f64> {
+    for m in p.mixers {
+        if m.handle == handle && m.gain.key != 0 { return .Some(std.f64.cbrt(m.gain.peak.to_f64())) }
+    }
+    .None
+}
+pub fn Server.set_volume(mut p: Server, handle: u32, level: f64) needs { Pw } {
+    if !(level >= 0.0 && level <= 1.0) { return }
+    for m in p.mixers {
+        if m.handle != handle || m.gain.key == 0 { continue }
+        let pod = encode_gain(m.gain,level)
+        if Pw.set_param(m.proxy,PROPS,0,pod) < 0 { warn(mut p,"Cannot set volume") }
+        return
+    }
+}
+
+// The session manager publishes the current output by node.name. Keep
+// following it even if the graph is filtered or the device is replaced.
+fn watch_default(mut p: Server, id: u32) needs { Pw, std.Unsafe } {
+    let proxy = Pw.bind(p.registry,id,c"PipeWire:Interface:Metadata",3,(HOOK+2)*8)
+    if proxy == 0 { return }
+    let mem = Pw.proxy_data(proxy)
+    for i in 0..(HOOK+2) { mem.write_at(i,0) }
+    mem.write_at(HOOK+1,Pw.on_metadata().raw())
+    Pw.object_listener(proxy,mem.raw(),mem.add(HOOK).raw(),p.queue)
+    p.metadata = proxy
+    p.metadata_id = id
+}
+
+@c_fn("blood_pw_metadata")
+pub fn on_metadata(q: u64, subject: u32, key: Option<std.ffi.CStr>, _kind: Option<std.ffi.CStr>, value: Option<std.ffi.CStr>) -> i32 {
+    if subject != 0 { return 0 }
+    // Null key clears the whole subject. Null value removes one key.
+    if key is .Some(k) && (k.to_str() ?? "") != "default.audio.sink" { return 0 }
+    let raw = value ?? c""
+    enqueue(q,Event { kind: PW_DEFAULT, message: raw.to_str() ?? "" })
+    0
+}
+
+fn sink_name(text: str) -> str {
+    let obj = std.json.Value.parse(text) ?? return ""
+    let name = obj.get("name") ?? return ""
+    name.as_str() ?? ""
+}
+
+pub fn Server.master(p: Server) -> u32 {
+    if p.default_sink == "" { return 0 }
+    for n in p.objects {
+        if n.kind == Kind.Node && n.name == p.default_sink && n.detail.starts_with("Audio/Sink") &&
+                p.volume(n.handle) is .Some(_) { return n.handle }
+    }
+    0
+}
+
+test "master follows the named output only while its volume is available" {
+    let p = Server.new()
+    p.objects.push(Object { kind: .Node, id: 1, handle: 8, label: "Speakers", name: "out", detail: "Audio/Sink" })
+    p.default_sink = sink_name("{ \"name\": \"out\" }")
+    assert p.master() == 0
+    p.mixers.push(Mixer { handle: 8, proxy: 1, gain: Gain { key: VOLUME, peak: 1.0 } })
+    assert p.master() == 8
+    p.default_sink = "Speakers"
+    assert p.master() == 0
+    assert sink_name("") == "" && sink_name("{\"name\":4}") == ""
+}

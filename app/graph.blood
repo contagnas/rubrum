@@ -8,13 +8,13 @@ struct Node {
     id: u32
     label: str
     role: str
+    device: u32 = 0
     media: u32 = 0
     pos: Point = Point {}
     inputs: u64 = 0
     outputs: u64 = 0
-    placed: bool = false
-    sending: bool = false
-    receiving: bool = false
+    audio: bool = false
+    block: u64 = 0
 }
 
 struct Port {
@@ -25,13 +25,37 @@ struct Port {
     output: bool
     media: u32
     label: str
+    channel: str = ""
+    group: str = ""
+    device: u32 = 0
+    level: f64 = -1.0
     linked: bool = false
 }
 
 @derive(Copy)
-struct Link { handle: u32, src: u64, dst: u64 }
+struct Link { handle: u32, src: u64, dst: u64, peer: Option<u64> = .None }
+
+struct Device { id: u32, handle: u32, label: str, card: str }
+
+// A layout block is either a hardware frame or one independent card.
+// Members are graph indices. Moving a block never changes routing indices.
+struct Block {
+    handle: u32
+    device: u32
+    members: Vec<u64> = []
+    pos: Point = Point {}
+    w: f64 = 0.0
+    h: f64 = 0.0
+    placed: bool = false
+    sending: bool = false
+    receiving: bool = false
+    column: u64 = 0
+}
 
 struct Graph {
+    devices: Vec<Device> = []
+    blocks: Vec<Block> = []
+    order: Vec<u64> = []
     nodes: Vec<Node> = []
     ports: Vec<Port> = []
     links: Vec<Link> = []
@@ -46,22 +70,49 @@ struct App {
     origin: Point = Point {}
     mouse: Point = Point {}
     start: Point = Point {}
+    inspect: Inspector = Inspector {}
+    dragged: bool = false
     drag: u32 = 0
     moving: u32 = 0
+    stereo: bool = true
+    grouped: bool = true
+    master: u32 = 0
     selected: u32 = 0
     wire: u32 = 0
     first_fit: bool = true
+    manual: bool = false
     message: str = ""
 }
 const ROW: f64 = 30.0
 const TOP: f64 = 64.0
-const FOOT: f64 = 40.0
+const FOOT: f64 = 48.0
+fn footer_top(s: App) -> f64 { s.h-FOOT }
+fn canvas_bottom(s: App) -> f64 {
+    if s.inspect.handle == 0 { footer_top(s) } else { footer_top(s)-detail_height(s) }
+}
+fn canvas_center(s: App) -> Point { Point { x: s.w/2.0, y: (TOP+canvas_bottom(s))/2.0 } }
+fn zoom_left(s: App) -> f64 { s.w-136.0 }
+fn master_track(s: App) -> f64 { least(280.0,s.w*0.20) }
+fn master_fader(s: App) -> Point { Point { x: zoom_left(s)-76.0-master_track(s), y: s.h-FOOT/2.0 } }
+
+fn sync_master(mut s: App) {
+    let master = s.server.master()
+    if s.master == master { return }
+    // Never transfer an in-progress drag to a newly selected output.
+    if s.drag == 5 { cancel(mut s) }
+    s.master = master
+}
 
 fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
 fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
 fn bound(x: f64, lo: f64, hi: f64) -> f64 { least(hi, most(lo, x)) }
-fn width(n: Node) -> f64 { if n.inputs > 0 && n.outputs > 0 { 328.0 } else { 262.0 } }
-fn height(n: Node) -> f64 { 68.0 + ROW * most(n.inputs.to_f64(), n.outputs.to_f64()) }
+fn width(n: Node) -> f64 { if n.device != 0 || (n.inputs > 0 && n.outputs > 0) { 328.0 } else { 262.0 } }
+fn height(n: Node) -> f64 {
+    let base = if n.audio { 104.0 } else { 68.0 }
+    base + ROW * most(n.inputs.to_f64(), n.outputs.to_f64())
+}
+fn fader(n: Node) -> Point { Point { x: n.pos.x+49.0, y: n.pos.y+height(n)-19.0 } }
+fn track(n: Node) -> f64 { width(n)-110.0 }
 fn jack(g: Graph, p: Port) -> Point {
     let n = g.nodes[p.node]
     Point { x: n.pos.x + (if p.output { width(n) } else { 0.0 }), y: n.pos.y + 74.0 + ROW * p.row.to_f64() }
@@ -88,49 +139,94 @@ fn port_index(g: Graph, handle: u32) -> Option<u64> {
     .None
 }
 fn append_link(mut g: Graph, src: u64, dst: u64, handle: u32) {
-    g.links.push(Link { src, dst, handle })
+    // Resolve pairs once per snapshot. The display and disconnect actions
+    // use the same pair, regardless of which cable was announced first.
+    let link = Link { src, dst, handle }
+    if companion(g,g.ports[src].handle,g.ports[dst].handle) is .Remove(other) {
+        for i in 0..g.links.len() {
+            if g.links[i].handle == other && g.links[i].peer is .None {
+                link.peer = .Some(i)
+                g.links[i].peer = .Some(g.links.len())
+                break
+            }
+        }
+    }
+    g.links.push(link)
     g.ports[src].linked = true
     g.ports[dst].linked = true
-    let node = g.ports[src].node
-    g.nodes[node].sending = true
-    let receiver = g.ports[dst].node
-    g.nodes[receiver].receiving = true
+}
+
+// Internal split streams can lack device.id. Only inherit a device when
+// their PipeWire link group identifies a single hardware parent.
+fn node_device(n: pipewire.Object, objects: Vec<pipewire.Object>, devices: Vec<Device>) -> u32 {
+    let id = n.device
+    if id == 0 && n.detail.ends_with("/Internal") && n.link_group != "" {
+        for o in objects {
+            if o.kind != pipewire.Kind.Node || o.device == 0 || o.link_group != n.link_group { continue }
+            if id != 0 && id != o.device { return 0 }
+            id = o.device
+        }
+    }
+    for d in devices { if id == d.id { return id } }
+    0
+}
+
+fn port_device(devices: Vec<Device>, card: str) -> u32 {
+    if card == "" { return 0 }
+    let id = 0u32
+    for d in devices {
+        if d.card != card { continue }
+        if id != 0 { return 0 }
+        id = d.id
+    }
+    id
+}
+fn device_label(g: Graph, id: u32) -> str {
+    for d in g.devices { if id == d.id { return d.label.clone() } }
+    ""
 }
 
 // Resolve registry ids in three passes. Handles outlive a snapshot but are
 // never reused, so moving nodes survives hotplug without targeting stale ids.
-fn snapshot(old: Graph, filter: u32, objects: Vec<pipewire.Object>) -> Graph {
+fn snapshot(old: Graph, filter: u32, grouped: bool, objects: Vec<pipewire.Object>) -> Graph {
     let g = Graph {}
-    let ids = Map.new<u32, u64>()
+    let ids = Map.new<u64, u64>()
     let ports = Map.new<u32, u64>()
     let count = objects.len()
+    for o in objects {
+        if o.kind == pipewire.Kind.Device {
+            g.devices.push(Device { id: o.id, handle: o.handle, label: o.label.clone(), card: o.card.clone() })
+        }
+    }
     for i in 0..count {
         let kind = objects[i].kind
         if kind != pipewire.Kind.Input && kind != pipewire.Kind.Output { continue }
         let media = media_type(objects[i].detail)
         if filter != 0 && media != filter { continue }
         let owner = objects[i].owner
-        if !ids.contains(owner) {
-            let found = for ix in 0..count {
-                if objects[ix].kind != pipewire.Kind.Node || objects[ix].id != owner { continue }
-                let handle = objects[ix].handle
-                let n = Node { handle, id: owner, label: objects[ix].label.clone(), role: objects[ix].detail.clone(), media }
-                for prev in old.nodes {
-                    if prev.handle == handle { n.pos = prev.pos; n.placed = true; break }
-                }
-                ids.insert(owner, g.nodes.len())
-                g.nodes.push(move n)
-                break true
-            } else { false }
-            if !found { continue }
+        // A MIDI bridge can serve several devices. Split its presentation
+        // by card, keeping every actual PipeWire port and link intact.
+        let physical = port_device(g.devices,objects[i].card)
+        let card = if grouped { physical } else { 0u32 }
+        let key = (owner.to_u64() << 32u64) | card.to_u64()
+        if !ids.contains(key) {
+            let ix = for j in 0..count {
+                if objects[j].kind == pipewire.Kind.Node && objects[j].id == owner { break j }
+            } else { continue }
+            let device = if card != 0 { card } else { node_device(objects[ix],objects,g.devices) }
+            let handle = if card != 0 { objects[i].handle } else { objects[ix].handle }
+            ids.insert(key,g.nodes.len())
+            g.nodes.push(Node { handle, id: owner, device, label: objects[ix].label.clone(), role: objects[ix].detail.clone(), media })
         }
-        let node = ids.get(owner) ?? continue
+        let node = ids.get(key) ?? continue
+        if media == 1 { g.nodes[node].audio = true }
         let output = kind == pipewire.Kind.Output
         let row = if output { g.nodes[node].outputs } else { g.nodes[node].inputs }
         if output { g.nodes[node].outputs += 1 } else { g.nodes[node].inputs += 1 }
         let id = objects[i].id
         ports.insert(id, g.ports.len())
-        g.ports.push(Port { id, handle: objects[i].handle, node, row, output, media, label: objects[i].label.clone() })
+        g.ports.push(Port { id, handle: objects[i].handle, node, row, output, media, device: physical,
+            channel: objects[i].channel.clone(), group: objects[i].group.clone(), label: objects[i].label.clone() })
     }
     for i in 0..count {
         if objects[i].kind != pipewire.Kind.Link { continue }
@@ -138,7 +234,50 @@ fn snapshot(old: Graph, filter: u32, objects: Vec<pipewire.Object>) -> Graph {
         let dst = ports.get(objects[i].input) ?? continue
         append_link(mut g, src, dst, objects[i].handle)
     }
+    build_blocks(mut g,old,grouped)
     move g
+}
+
+test "device membership follows IDs, internal groups and individual MIDI card numbers" {
+    let objects: Vec<pipewire.Object> = [
+        pipewire.Object { id: 59, handle: 1, kind: .Node, device: 48, link_group: "split" },
+        pipewire.Object { id: 60, handle: 2, kind: .Node, detail: "Stream/Input/Audio/Internal", link_group: "split" },
+        pipewire.Object { id: 50, handle: 3, kind: .Node, detail: "Midi/Bridge" },
+        pipewire.Object { id: 65, handle: 4, kind: .Output, owner: 59, detail: "audio" },
+        pipewire.Object { id: 67, handle: 5, kind: .Input, owner: 60, detail: "audio" },
+        pipewire.Object { id: 52, handle: 6, kind: .Input, owner: 50, detail: "midi", card: "2" },
+        pipewire.Object { id: 53, handle: 7, kind: .Input, owner: 50, detail: "midi", card: "3" },
+        pipewire.Object { id: 48, handle: 8, kind: .Device, label: "M2", card: "2" },
+        pipewire.Object { id: 49, handle: 9, kind: .Device, label: "M2", card: "3" }
+    ]
+    let g = snapshot(Graph {},0,true,objects)
+    assert g.nodes[0].device == 48 && g.nodes[1].device == 48
+    assert g.nodes.len() == 4 && g.nodes[2].device == 48 && g.nodes[3].device == 49
+    assert g.nodes[2].id == g.nodes[3].id && g.nodes[2].handle != g.nodes[3].handle
+    assert g.ports[2].node != g.ports[3].node
+    assert hovered_device(g,Hit { port: 6 }) == 48 && hovered_device(g,Hit { port: 7 }) == 49
+    assert hovered_device(g,Hit { port: 5 }) == 48
+    assert g.blocks.len() == 2 && g.blocks[0].members.len() == 3
+    assert g.blocks[1].members.len() == 1
+    arrange(mut g,true)
+    let before = jack(g,g.ports[2])
+    let unrelated = jack(g,g.ports[3])
+    move_block(mut g,8,75.0,-18.0)
+    let next = snapshot(g,0,true,objects)
+    arrange(mut next,false)
+    assert next.order.len() == 2
+    assert jack(next,next.ports[2]).x == before.x+75.0
+    assert jack(next,next.ports[2]).y == before.y-18.0
+    assert distance2(jack(next,next.ports[3]),unrelated) == 0.0
+    let flat = snapshot(Graph {},0,false,objects)
+    assert flat.nodes.len() == 3 && flat.blocks.len() == 3
+    assert flat.ports[2].node == flat.ports[3].node
+    assert hovered_device(flat,Hit { port: 6 }) == 48 && hovered_device(flat,Hit { port: 7 }) == 49
+    objects.push(pipewire.Object { id: 70, handle: 10, kind: .Node, device: 49, link_group: "split" })
+    assert node_device(objects[1],objects,g.devices) == 0
+    assert objects.try_remove(7) is .Some(_)
+    let removed = snapshot(g,0,true,objects)
+    assert removed.nodes[0].device == 0 && removed.nodes[removed.ports[2].node].device == 0
 }
 
 test "registry snapshots resolve links before ports and discard stale endpoints" {
@@ -149,104 +288,188 @@ test "registry snapshots resolve links before ports and discard stale endpoints"
         pipewire.Object { id: 1, handle: 4, kind: pipewire.Kind.Node, label: "Synth" },
         pipewire.Object { id: 3, handle: 5, kind: pipewire.Kind.Node, label: "Speakers" }
     ]
-    let g = snapshot(Graph {},1,objects)
+    let g = snapshot(Graph {},1,true,objects)
     assert g.links.len() == 1
     assert plan(g,2,3) == Edit.Remove(1)
     assert objects.try_remove(1) is .Some(_)
-    let next = snapshot(g,1,objects)
+    let next = snapshot(g,1,true,objects)
     assert next.links.len() == 0
     assert next.ports.len() == 1 && !next.ports[0].linked
     assert plan(next,2,3) == Edit.Missing
 }
 
-// Prefer adjacent columns for directly connected ports. Put a source
-// feeding a processor to its left, and a direct playback stream beside it.
-fn lane(g: Graph, i: u64, middle: bool) -> u64 {
-    let n = g.nodes[i]
-    if n.receiving && n.sending { return 1 }
-    if n.receiving { return 2 }
-    if n.sending {
+const FRAME_PAD: f64 = 22.0
+const FRAME_TOP: f64 = 62.0
+const CARD_GAP: f64 = 26.0
+const INNER_GAP: f64 = 90.0
+
+fn build_blocks(mut g: Graph, old: Graph, grouped: bool) {
+    let indices = Map.new<u32,u64>()
+    for i in 0..g.nodes.len() {
+        let device = if grouped { g.nodes[i].device } else { 0u32 }
+        let handle = g.nodes[i].handle
+        if device != 0 {
+            for d in g.devices { if d.id == device { handle = d.handle; break } }
+        }
+        if !indices.contains(handle) {
+            let b = Block { handle, device }
+            for prev in old.blocks {
+                if prev.handle == handle { b.pos = prev.pos; b.placed = prev.placed; break }
+            }
+            indices.insert(handle,g.blocks.len())
+            g.blocks.push(move b)
+        }
+        let index = indices.get(handle) ?? continue
+        g.nodes[i].block = index
+        g.blocks[index].members.push(i)
+    }
+    for i in old.order {
+        if !old.blocks[i].placed { continue }
+        let j = indices.get(old.blocks[i].handle) ?? continue
+        g.order.push(j)
+    }
+    for i in 0..g.blocks.len() {
+        if !g.blocks[i].placed { g.order.push(i) }
+    }
+    for link in g.links {
+        let src = g.nodes[g.ports[link.src].node].block
+        let dst = g.nodes[g.ports[link.dst].node].block
+        if src == dst { continue }
+        g.blocks[src].sending = true
+        g.blocks[dst].receiving = true
+    }
+}
+
+// Face playback inputs and capture outputs outwards, with internal split
+// streams facing each other. Patching a cable must not move its endpoints.
+fn pack(mut g: Graph, i: u64) {
+    let first = g.blocks[i].members[0]
+    if g.blocks[i].device == 0 {
+        g.nodes[first].pos = Point {}
+        g.blocks[i].w = width(g.nodes[first])
+        g.blocks[i].h = height(g.nodes[first])
+        return
+    }
+    let double = g.blocks[i].members.len() >= 4
+    let y: [f64; 2] = [FRAME_TOP,FRAME_TOP]
+    let w = width(g.nodes[first])
+    for pass in 0..3u64 {
+        for member in g.blocks[i].members {
+            let n = g.nodes[member]
+            let high = height(n)
+            let internal = n.role.ends_with("/Internal")
+            let row = if internal { 1u64 } else if n.audio { 0u64 } else { 2u64 }
+            if row != pass { continue }
+            let col = 0u64
+            if double {
+                if y[1]+high < y[0] { col = 1 }
+                else if y[0]+high < y[1] { col = 0 }
+                else if n.role.contains("Source") || n.inputs == 0 { col = if internal { 0u64 } else { 1u64 } }
+                else if n.role.contains("Sink") || n.outputs == 0 || internal { col = if internal { 1u64 } else { 0u64 } }
+                else if y[1] < y[0] { col = 1 }
+            }
+            g.nodes[member].pos = Point { x: FRAME_PAD+col.to_f64()*(w+INNER_GAP), y: y[col] }
+            y[col] += high+CARD_GAP
+        }
+    }
+    g.blocks[i].w = FRAME_PAD*2.0+w+(if double { w+INNER_GAP } else { 0.0 })
+    g.blocks[i].h = most(y[0],y[1])-CARD_GAP+FRAME_PAD
+}
+
+fn lane(g: Graph, i: u64, middle: bool, left: f64, right: f64) -> u64 {
+    let b = g.blocks[i]
+    if b.receiving && b.sending { return 1 }
+    if b.receiving { return 2 }
+    if b.sending {
         if !middle { return 0 }
         for l in g.links {
-            if g.ports[l.src].node == i && g.nodes[g.ports[l.dst].node].sending { return 0 }
+            let dst = g.nodes[g.ports[l.dst].node].block
+            if dst != i && g.nodes[g.ports[l.src].node].block == i && g.blocks[dst].sending { return 0 }
         }
         return 1
     }
+    let n = g.nodes[b.members[0]]
     if n.inputs == 0 || n.role.contains("Source") { return 0 }
     if n.outputs == 0 || n.role.contains("Sink") { return 2 }
-    // Idle duplex nodes can go on either side.
-    let left = 0.0
-    let right = 0.0
-    for other in g.nodes {
-        if !other.placed { continue }
-        if other.pos.x < 400.0 { left += height(other) } else if other.pos.x > 500.0 { right += height(other) }
-    }
     if left <= right { 0u64 } else { 2u64 }
 }
+
 fn arrange(mut g: Graph, reset: bool) {
-    let fresh = reset || !(for n in g.nodes { if n.placed { break true } } else { false })
-    if reset { for n in mut g.nodes { n.placed = false } }
-    let middle = for n in g.nodes { if n.receiving && n.sending { break true } } else { false }
-    // Order processors, direct streams, sinks, then idle devices.
+    let fresh = reset || !(for b in g.blocks { if b.placed { break true } } else { false })
+    let middle = for b in g.blocks { if b.receiving && b.sending { break true } } else { false }
+    let widths: [f64; 3] = [328.0,328.0,328.0]
+    let totals: [f64; 3] = [0.0,0.0,0.0]
+    for i in 0..g.blocks.len() {
+        pack(mut g,i)
+        if reset { g.blocks[i].placed = false }
+        let col = lane(g,i,middle,totals[0],totals[2])
+        g.blocks[i].column = col
+        widths[col] = most(widths[col],g.blocks[i].w)
+        totals[col] += g.blocks[i].h
+    }
+    let right = if middle { widths[0]+widths[1]+224.0 } else { widths[0]+264.0 }
+    let columns: [f64; 3] = [0.0,widths[0]+112.0,right]
+    let bottoms: [f64; 3] = [0.0,0.0,0.0]
     for pass in 0..4u64 {
-        for i in 0..g.nodes.len() {
-            if g.nodes[i].placed { continue }
-            let sends = g.nodes[i].sending
-            let receives = g.nodes[i].receiving
-            let phase = if sends && receives { 0u64 } else if sends { 1u64 }
-                else if receives { 2u64 } else { 3u64 }
+        for i in 0..g.blocks.len() {
+            let b = g.blocks[i]
+            if b.placed { continue }
+            let phase = if b.sending && b.receiving { 0u64 } else if b.sending { 1u64 }
+                else if b.receiving { 2u64 } else { 3u64 }
             if pass != phase { continue }
-            let col = lane(g,i,middle)
-            let x = if col == 2 && !middle { 592.0 } else { col.to_f64() * 440.0 }
-            let w = width(g.nodes[i])
-            let h = height(g.nodes[i])
+            let x = columns[b.column]
             let y = 0.0
-            if receives && !sends {
-                let best = 0.0
+            if b.receiving && !b.sending {
                 let linked = false
-                for link in g.links {
-                    if g.ports[link.dst].node == i {
-                        let src = g.ports[link.src].node
-                        if g.nodes[src].placed && (!linked || g.nodes[src].pos.y < best) {
-                            best = g.nodes[src].pos.y
-                            linked = true
-                        }
+                for l in g.links {
+                    if g.nodes[g.ports[l.dst].node].block != i { continue }
+                    let src = g.nodes[g.ports[l.src].node].block
+                    if g.blocks[src].placed && (!linked || g.blocks[src].pos.y < y) {
+                        y = g.blocks[src].pos.y
+                        linked = true
                     }
                 }
-                y = best
             }
             loop {
                 let before = y
-                for n in g.nodes {
-                    if !n.placed || n.pos.x >= x + w + 32.0 || n.pos.x + width(n) + 32.0 <= x { continue }
-                    if n.pos.y < y + h + 38.0 && n.pos.y + height(n) + 38.0 > y {
-                        y = n.pos.y + height(n) + 38.0
+                for other in g.blocks {
+                    if !other.placed || other.pos.x >= x+b.w+32.0 || other.pos.x+other.w+32.0 <= x { continue }
+                    if other.pos.y < y+b.h+38.0 && other.pos.y+other.h+38.0 > y {
+                        y = other.pos.y+other.h+38.0
                     }
                 }
                 if y == before { break }
             }
-            g.nodes[i].pos = Point { x, y }
-            g.nodes[i].placed = true
+            bottoms[b.column] = most(bottoms[b.column],y+b.h)
+            g.blocks[i].pos = Point { x, y }
+            g.blocks[i].placed = true
         }
     }
-    // Center shorter columns when fitting a new graph. Do not shift any
-    // user-positioned card on a registry change.
-    if fresh {
-        let bottoms: [f64; 3] = [0.0; 3]
-        for n in g.nodes {
-            let col = if n.pos.x == 0.0 { 0u64 } else if n.pos.x == 440.0 { 1u64 } else { 2u64 }
-            bottoms[col] = most(bottoms[col], n.pos.y + height(n))
-        }
-        let total = most(bottoms[0],most(bottoms[1],bottoms[2]))
-        for n in mut g.nodes {
-            let col = if n.pos.x == 0.0 { 0u64 } else if n.pos.x == 440.0 { 1u64 } else { 2u64 }
-            n.pos.y += (total-bottoms[col])*0.5
+    let total = most(bottoms[0],most(bottoms[1],bottoms[2]))
+    for b in mut g.blocks {
+        if fresh { b.pos.y += (total-bottoms[b.column])*0.5 }
+        for k in b.members {
+            g.nodes[k].pos.x += b.pos.x
+            g.nodes[k].pos.y += b.pos.y
         }
     }
 }
 
+fn move_block(mut g: Graph, handle: u32, dx: f64, dy: f64) {
+    for b in mut g.blocks {
+        if b.handle != handle { continue }
+        b.pos.x += dx
+        b.pos.y += dy
+        for i in b.members {
+            g.nodes[i].pos.x += dx
+            g.nodes[i].pos.y += dy
+        }
+        return
+    }
+}
+
 priv fn example_graph() -> Graph {
-    Graph {
+    let g = Graph {
         nodes: [
             Node { handle: 10, id: 5, label: "Mic", role: "Audio/Source", outputs: 2, media: 1 },
             Node { handle: 20, id: 7, label: "Output", role: "Audio/Sink", inputs: 1, media: 1 }
@@ -257,13 +480,15 @@ priv fn example_graph() -> Graph {
             Port { handle: 21, id: 3, node: 1, row: 0, output: false, media: 1, label: "in" }
         ]
     }
+    build_blocks(mut g,Graph {},true)
+    move g
 }
 
 test "automatic placement preserves moved devices on registry updates" {
     let g = example_graph()
     arrange(mut g,true)
-    g.nodes[0].pos.x = 333.0
-    g.nodes[1].placed = false
+    move_block(mut g,10,333.0,0.0)
+    g.blocks[1].placed = false
     arrange(mut g,false)
     assert g.nodes[0].pos.x == 333.0
     assert g.nodes[1].pos.y > g.nodes[0].pos.y
@@ -271,24 +496,47 @@ test "automatic placement preserves moved devices on registry updates" {
 
 fn fit(mut s: App) {
     if s.w < 1.0 || s.h < 1.0 || s.graph.nodes.len() == 0 { return }
-    let lo = s.graph.nodes[0].pos
+    let lo = s.graph.blocks[0].pos
     let hi = lo
-    for n in s.graph.nodes {
+    for n in s.graph.blocks {
         lo.x = least(lo.x, n.pos.x)
         lo.y = least(lo.y, n.pos.y)
-        hi.x = most(hi.x, n.pos.x + width(n))
-        hi.y = most(hi.y, n.pos.y + height(n))
+        hi.x = most(hi.x, n.pos.x + n.w)
+        hi.y = most(hi.y, n.pos.y + n.h)
     }
     let a = (s.w - 92.0) / (hi.x - lo.x)
-    let b = (s.h - TOP - FOOT - 74.0) / (hi.y - lo.y)
+    let b = (canvas_bottom(s) - TOP - 74.0) / (hi.y - lo.y)
     s.scale = bound(least(a,b), 0.08, 1.15)
-    s.origin = Point { x: (s.w - (lo.x + hi.x) * s.scale) / 2.0, y: (s.h + TOP - FOOT - (lo.y + hi.y) * s.scale) / 2.0 }
+    s.origin = Point { x: (s.w - (lo.x + hi.x) * s.scale) / 2.0, y: (canvas_bottom(s) + TOP - (lo.y + hi.y) * s.scale) / 2.0 }
     s.first_fit = false
 }
+// An input has no readable buffers. Display the strongest signal being
+// sent to it. A sink's monitor outputs show its actual mixed signal.
+fn levels(mut g: Graph, server: pipewire.Server) {
+    for p in mut g.ports {
+        if p.media != 1 { continue }
+        p.level = if p.output { server.level(p.handle) ?? -1.0 } else { -1.0 }
+    }
+    for l in g.links {
+        let v = g.ports[l.src].level
+        if v > g.ports[l.dst].level { g.ports[l.dst].level = v }
+    }
+}
 fn refresh(mut s: App) {
-    let g = snapshot(s.graph, s.filter, s.server.objects)
-    arrange(mut g, false)
+    let g = snapshot(s.graph, s.filter, s.grouped, s.server.objects)
+    // Device and port metadata can arrive after the first registry batch.
+    // Refit the completed frames until the user changes the view.
+    let regroup = !s.manual && (for b in g.blocks {
+        if b.device == 0 { continue }
+        if !(for prev in s.graph.blocks {
+            if prev.handle == b.handle && prev.members.len() == b.members.len() { break true }
+        } else { false }) { break true }
+    } else { false })
+    arrange(mut g,regroup)
+    if regroup { s.first_fit = true }
+    levels(mut g,s.server)
     s.graph = move g
+    rebuild_inspector(mut s)
     if s.graph.nodes.len() == 0 { s.first_fit = true }
     if s.first_fit { fit(mut s) }
     if port_index(s.graph, s.selected) is .None { s.selected = 0 }

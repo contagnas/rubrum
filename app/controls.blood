@@ -8,6 +8,7 @@ fn distance2(a: Point, b: Point) -> f64 {
     x*x+y*y
 }
 fn zoom(mut s: App, factor: f64, center: Point) {
+    s.manual = true
     let z = bound(s.scale * factor, 0.08, 2.5)
     s.origin.x = center.x + (s.origin.x - center.x) * z / s.scale
     s.origin.y = center.y + (s.origin.y - center.y) * z / s.scale
@@ -74,45 +75,189 @@ test "a cable can be selected and self-links route above the device" {
 }
 
 @derive(Copy)
-struct Hit { node: u32 = 0, port: u32 = 0, wire: u32 = 0, control: u32 = 0 }
+struct Hit { block: u32 = 0, master: bool = false, gain: u32 = 0, node: u32 = 0, port: u32 = 0, wire: u32 = 0, control: u32 = 0 }
 
+fn hovered_device(g: Graph, h: Hit) -> u32 {
+    if h.block != 0 && h.node == 0 {
+        for b in g.blocks { if b.handle == h.block { return b.device } }
+    }
+    if h.port != 0 {
+        let i = port_index(g,h.port) ?? return 0
+        if g.ports[i].device != 0 { return g.ports[i].device }
+        return g.nodes[g.ports[i].node].device
+    }
+    for n in g.nodes {
+        if n.handle == h.node || n.handle == h.gain { return n.device }
+    }
+    0
+}
+
+@derive(Copy)
+struct Marker { pos: Point, axis: Point }
+fn marker_contains(m: Marker, p: Point) -> bool {
+    let dx = p.x-m.pos.x
+    let dy = p.y-m.pos.y
+    std.f64.abs(dx*m.axis.x+dy*m.axis.y) <= 14.0 && std.f64.abs(dy*m.axis.x-dx*m.axis.y) <= 9.0
+}
+
+// The two return paths share their top segment. Put the marker near
+// the outputs for those paths and for crossed port order.
+fn pair_marker(g: Graph, link: Link, peer: Link) -> Marker {
+    let a = link_path(g,link)[0]
+    let b = link_path(g,peer)[0]
+    let t = if (a.a.y-b.a.y)*(a.b.y-b.b.y) <= 0.0 { 0.23 } else { 0.5 }
+    let u = sample(a,t)
+    let v = sample(b,t)
+    // Use the normal to the centerline at the marker, including bends.
+    let pos = Point { x: (u.x+v.x)*0.5, y: (u.y+v.y)*0.5 }
+    let aa = sample(a,t-0.01)
+    let ab = sample(a,t+0.01)
+    let ba = sample(b,t-0.01)
+    let bb = sample(b,t+0.01)
+    let dx = ab.x-aa.x+bb.x-ba.x
+    let dy = ab.y-aa.y+bb.y-ba.y
+    let length = std.f64.sqrt(dx*dx+dy*dy)
+    let axis = if length < 0.0001 { Point { y: 1.0 } } else { Point { x: -dy/length, y: dx/length } }
+    Marker { pos, axis }
+}
+
+fn tab_width(s: App) -> f64 { if s.w < 850.0 { 56.0 } else { 78.0 } }
+fn tab_left(s: App) -> f64 { s.w-370.0-4.0*tab_width(s) }
 fn hit(s: App) -> Hit {
     if s.mouse.y < TOP {
         for i in 0..4u64 {
-            if inside(s.mouse, s.w - 502.0 + i.to_f64()*78.0,14.0,78.0,36.0) { return Hit { control: i.to_u32()+1u32 } }
+            if inside(s.mouse, tab_left(s)+i.to_f64()*tab_width(s),14.0,tab_width(s),36.0) { return Hit { control: i.to_u32()+1u32 } }
         }
+        if inside(s.mouse,s.w-350.0,14.0,94.0,36.0) { return Hit { control: 11 } }
+        if inside(s.mouse,s.w-248.0,14.0,70.0,36.0) { return Hit { control: 10 } }
         if inside(s.mouse,s.w-170.0,14.0,106.0,36.0) { return Hit { control: 5 } }
         if inside(s.mouse,s.w-56.0,14.0,36.0,36.0) { return Hit { control: 6 } }
         return Hit {}
     }
-    if s.mouse.y >= s.h-FOOT {
-        if s.mouse.x >= s.w-136.0 && s.mouse.x < s.w-100.0 { return Hit { control: 7 } }
-        if s.mouse.x >= s.w-100.0 && s.mouse.x < s.w-52.0 { return Hit { control: 8 } }
-        if s.mouse.x >= s.w-52.0 && s.mouse.x < s.w-16.0 { return Hit { control: 9 } }
+    if s.mouse.y >= footer_top(s) {
+        let x = zoom_left(s)
+        if inside(s.mouse,x,footer_top(s)+7.0,120.0,34.0) {
+            let k = if s.mouse.x < x+34.0 { 7u32 } else if s.mouse.x < x+86.0 { 8u32 } else { 9u32 }
+            return Hit { control: k }
+        }
+        let a = master_fader(s)
+        if s.master != 0 && inside(s.mouse,a.x-10.0,a.y-16.0,master_track(s)+20.0,32.0) { return Hit { master: true } }
         return Hit {}
     }
+    if s.mouse.y >= canvas_bottom(s) { return detail_hit(s) }
     let p = world(s)
     let g = s.graph
-    for rev in 0..g.nodes.len() {
-        let i = g.nodes.len()-1-rev
-        let n = g.nodes[i]
-        let w = width(n)
-        if !inside(p, n.pos.x-11.0,n.pos.y,w+22.0,height(n)) { continue }
-        for port in g.ports {
-            if port.node != i { continue }
-            let a = jack(g,port)
-            let span = if n.inputs == 0 || n.outputs == 0 { w } else { w/2.0 }
-            let x = if port.output { a.x-span } else { a.x-11.0 }
-            if inside(p,x,a.y-14.0,span+11.0,28.0) { return Hit { port: port.handle } }
+    for rev in 0..g.order.len() {
+        let b = g.blocks[g.order[g.order.len()-1-rev]]
+        for i in b.members {
+            let n = g.nodes[i]
+            let w = width(n)
+            if !inside(p, n.pos.x-11.0,n.pos.y,w+22.0,height(n)) { continue }
+            let slider = fader(n)
+            if n.audio && inside(p,slider.x-9.0,slider.y-14.0,track(n)+18.0,28.0) &&
+                    s.server.volume(n.handle) is .Some(_) { return Hit { gain: n.handle } }
+            for port in g.ports {
+                if port.node != i { continue }
+                let a = jack(g,port)
+                let span = if n.inputs == 0 || n.outputs == 0 { w } else { w/2.0 }
+                let x = if port.output { a.x-span } else { a.x-11.0 }
+                if inside(p,x,a.y-14.0,span+11.0,28.0) { return Hit { port: port.handle } }
+            }
+            return Hit { node: n.handle, block: b.handle }
         }
-        return Hit { node: n.handle }
+    }
+    if s.stereo {
+        for i in 0..g.links.len() {
+            let peer = g.links[i].peer ?? continue
+            if peer <= i { continue }
+            let m = pair_marker(g,g.links[i],g.links[peer])
+            if marker_contains(m,p) { return Hit { wire: g.links[i].handle } }
+        }
     }
     for l in g.links {
         for c in link_path(g,l) {
             if near_curve(p,c,6.0/s.scale) { return Hit { wire: l.handle } }
         }
     }
+    for rev in 0..g.order.len() {
+        let b = g.blocks[g.order[g.order.len()-1-rev]]
+        if b.device != 0 && inside(p,b.pos.x,b.pos.y,b.w,b.h) { return Hit { block: b.handle } }
+    }
     Hit {}
+}
+
+test "idle footer is blank and zoom stays separate from master at minimum width" {
+    let s = App { w: 760.0, h: 420.0 }
+    assert hint(s,Hit {}) == ""
+    s.mouse = Point { x: s.w-119.0, y: s.h-24.0 }
+    assert hit(s).control == 7
+    s.master = 23
+    s.mouse.x += 43.0
+    assert hit(s).control == 8 && !hit(s).master
+    s.mouse.x += 43.0
+    assert hit(s).control == 9
+    s.mouse = master_fader(s)
+    s.mouse.x += master_track(s)
+    assert hit(s).master && hit(s).control == 0
+}
+
+test "grouping and stereo start enabled and switch independently at minimum width" {
+    let s = App { w: 760.0, h: 420.0 }
+    assert s.grouped && s.stereo
+    s.mouse = Point { x: 457.0, y: 32.0 }
+    assert hit(s).control == 11
+    tool(mut s,11)
+    assert !s.grouped && s.stereo
+    s.mouse.x = 547.0
+    assert hit(s).control == 10
+    tool(mut s,10)
+    assert !s.grouped && !s.stereo
+    tool(mut s,2)
+    tool(mut s,11)
+    assert s.grouped && !s.stereo && s.filter == 1
+}
+
+test "device headers move the frame while internal links and ports remain selectable" {
+    let objects: Vec<pipewire.Object> = [
+        pipewire.Object { id: 48, handle: 8, kind: .Device, label: "M2" },
+        pipewire.Object { id: 59, handle: 1, kind: .Node, detail: "Audio/Source", device: 48 },
+        pipewire.Object { id: 60, handle: 2, kind: .Node, detail: "Stream/Input/Audio/Internal", device: 48 },
+        pipewire.Object { id: 61, handle: 3, kind: .Node, detail: "Audio/Sink", device: 48 },
+        pipewire.Object { id: 62, handle: 4, kind: .Node, detail: "Audio/Source/Internal", device: 48 },
+        pipewire.Object { id: 63, handle: 5, kind: .Output, detail: "audio", owner: 59 },
+        pipewire.Object { id: 64, handle: 6, kind: .Input, detail: "audio", owner: 60 },
+        pipewire.Object { id: 65, handle: 7, kind: .Input, detail: "audio", owner: 61 },
+        pipewire.Object { id: 66, handle: 9, kind: .Output, detail: "audio", owner: 62 },
+        pipewire.Object { id: 67, handle: 10, kind: .Link, output: 66, input: 64 }
+    ]
+    let s = App { w: 1100.0, h: 800.0, graph: snapshot(Graph {},0,true,objects) }
+    arrange(mut s.graph,true)
+    move_block(mut s.graph,8,50.0,100.0)
+    let b = s.graph.blocks[0]
+    assert b.members.len() == 4
+    assert s.graph.nodes[2].pos.x < s.graph.nodes[0].pos.x
+    assert s.graph.nodes[3].pos.x < s.graph.nodes[1].pos.x
+    s.mouse = Point { x: b.pos.x+24.0, y: b.pos.y+20.0 }
+    assert hit(s).block == 8 && hit(s).node == 0
+    for n in s.graph.nodes {
+        assert n.pos.x >= b.pos.x && n.pos.x+width(n) <= b.pos.x+b.w
+        assert n.pos.y >= b.pos.y+FRAME_TOP && n.pos.y+height(n) <= b.pos.y+b.h
+        s.mouse = Point { x: n.pos.x+30.0, y: n.pos.y+20.0 }
+        assert hit(s).node == n.handle && hit(s).block == 8
+    }
+    s.mouse = jack(s.graph,s.graph.ports[3])
+    assert hit(s).port == 9
+    s.mouse = sample(link_path(s.graph,s.graph.links[0])[0],0.5)
+    assert hit(s).wire == 10
+    s.server.objects = move objects
+    tool(mut s,11)
+    assert s.graph.blocks.len() == 4
+    for block in s.graph.blocks { assert block.device == 0 && block.members.len() == 1 }
+    assert s.graph.links.len() == 1 && s.graph.links[0].handle == 10
+    assert hovered_device(s.graph,Hit { node: 1, block: 1 }) == 48
+    tool(mut s,11)
+    assert s.graph.blocks.len() == 1 && s.graph.blocks[0].device == 48
+    assert s.graph.links.len() == 1 && s.graph.links[0].handle == 10
 }
 
 fn cancel(mut s: App) {
@@ -122,21 +267,24 @@ fn cancel(mut s: App) {
     s.drag = 0
     s.message = ""
 }
-fn tool(mut s: App, k: u32) needs { pipewire.Pw } {
+fn tool(mut s: App, k: u32) {
     cancel(mut s)
-    let center = Point { x: s.w/2.0, y: s.h/2.0 }
-    if k >= 1 && k <= 4 {
-        s.filter = k-1
+    let center = canvas_center(s)
+    if (k >= 1 && k <= 4) || k == 11 {
+        if k == 11 { s.grouped = !s.grouped } else { s.filter = k-1 }
+        s.manual = false
         s.graph = Graph {}
         s.first_fit = true
         refresh(mut s)
     } else if k == 5 {
+        s.manual = false
         arrange(mut s.graph, true)
         fit(mut s)
     } else if k == 6 { fit(mut s) }
     else if k == 7 { zoom(mut s, 0.8,center) }
     else if k == 8 { zoom(mut s, 1.0/s.scale,center) }
     else if k == 9 { zoom(mut s, 1.25,center) }
+    else if k == 10 { s.stereo = !s.stereo }
 }
 @derive(Copy, Eq)
 enum Edit { Add { output: u32, input: u32 }, Remove(u32), WrongDirection, WrongFormat, Missing }
@@ -170,27 +318,162 @@ test "reject stale handles, incompatible media and two outputs" {
     assert plan(g,21,11) == Edit.WrongFormat
 }
 
+// Prefer explicit speaker positions. Some JACK clients only name their
+// ports. Never guess by row order or choose between ambiguous pairs.
+fn side(p: Port) -> u32 {
+    if p.media != 1 { return 0 }
+    let name = if p.channel == "" { p.label } else { p.channel }
+    if name == "FL" || name == "L" || name.ends_with("_FL") || name.ends_with("_L") { return 1 }
+    if name == "FR" || name == "R" || name.ends_with("_FR") || name.ends_with("_R") { return 2 }
+    0
+}
+fn partner(g: Graph, i: u64) -> Option<u32> {
+    let a = g.ports[i]
+    let ch = side(a)
+    if ch == 0 { return .None }
+    let peer = 0u32
+    for p in g.ports {
+        if p.node != a.node || p.output != a.output || p.group != a.group || p.handle == a.handle { continue }
+        let other = side(p)
+        if other == 0 { continue }
+        if other == ch || peer != 0 { return .None }
+        peer = p.handle
+    }
+    if peer == 0 { .None } else { .Some(peer) }
+}
+fn companion(g: Graph, a: u32, b: u32) -> Edit {
+    let i = port_index(g,a) ?? return .Missing
+    let j = port_index(g,b) ?? return .Missing
+    if side(g.ports[i]) != side(g.ports[j]) { return .Missing }
+    let left = partner(g,i) ?? return .Missing
+    let right = partner(g,j) ?? return .Missing
+    plan(g,left,right)
+}
+fn changes(g: Graph, action: Edit, stereo: bool) -> Vec<pipewire.Change> {
+    let batch: Vec<pipewire.Change> = []
+    match action {
+        .Add { output, input } => {
+            batch.push(pipewire.Change { output, input })
+            if stereo && companion(g,output,input) is .Add { output: a, input: b } {
+                batch.push(pipewire.Change { output: a, input: b })
+            }
+        }
+        .Remove(id) => {
+            batch.push(pipewire.Change { remove: id })
+            if stereo {
+                for l in g.links {
+                    if l.handle != id { continue }
+                    if l.peer is .Some(peer) {
+                        batch.push(pipewire.Change { remove: g.links[peer].handle })
+                    }
+                    break
+                }
+            }
+        }
+        _ => {}
+    }
+    move batch
+}
+
+test "stereo follows either side and never toggles an already correct channel" {
+    let g = example_graph()
+    g.ports[2].channel = "FL"
+    g.ports.push(Port { handle: 22, id: 4, node: 1, row: 1, output: false, media: 1, label: "playback_FR" })
+    assert changes(g,plan(g,11,21),false).len() == 1
+    let pair = changes(g,plan(g,22,12),true)
+    assert pair.len() == 2 && pair[1].output == 11 && pair[1].input == 21
+    assert changes(g,plan(g,11,22),true).len() == 1
+    append_link(mut g,1,3,101)
+    assert changes(g,plan(g,11,21),true).len() == 1
+    assert changes(g,Edit.Remove(101),true).len() == 1
+    append_link(mut g,0,2,100)
+    let both = changes(g,Edit.Remove(100),true)
+    assert both.len() == 2 && both[1].remove == 101
+    assert g.links[0].peer is .Some(1) && g.links[1].peer is .Some(0)
+    g.ports[0].group = "other"
+    assert companion(g,12,22) == Edit.Missing
+    g.ports[0].group = ""
+    g.ports[0].channel = "MONO"
+    assert companion(g,12,22) == Edit.Missing
+}
+
+test "only a locked pair shares a marker and hover highlight" {
+    let s = App { graph: example_graph(), w: 1220.0, h: 800.0, stereo: false }
+    s.graph.nodes[0].pos = Point { x: 100.0, y: 200.0 }
+    s.graph.nodes[1].pos = Point { x: 700.0, y: 200.0 }
+    s.graph.nodes[1].inputs = 2
+    s.graph.ports[2].channel = "FL"
+    s.graph.ports.push(Port { handle: 22, id: 4, node: 1, row: 1, output: false, media: 1, label: "R" })
+    append_link(mut s.graph,0,2,100)
+    append_link(mut s.graph,1,3,101)
+    s.mouse = Point { x: 531.0, y: 289.0 }
+    assert hit(s).wire == 0
+    assert !highlighted(s,Hit { wire: 101 },s.graph.links[0])
+    s.stereo = true
+    assert hit(s).wire == 100
+    assert highlighted(s,hit(s),s.graph.links[1])
+    assert highlighted(s,Hit { port: 22 },s.graph.links[0])
+    let straight = pair_marker(s.graph,s.graph.links[0],s.graph.links[1])
+    assert straight.axis.y > 0.99
+    assert marker_contains(straight,Point { x: 531.0, y: 301.0 })
+    assert !marker_contains(straight,Point { x: 543.0, y: 289.0 })
+    s.graph.nodes[1].pos.y += 200.0
+    let diagonal = pair_marker(s.graph,s.graph.links[0],s.graph.links[1])
+    assert diagonal.axis.x < -0.6 && diagonal.axis.y > 0.5
+}
+
 fn patch(mut s: App, other: u32) needs { pipewire.Pw } {
     let action = plan(s.graph,s.selected,other)
     cancel(mut s)
     match action {
-        .Add { output, input } => s.server.link(output,input)
-        .Remove(link) => s.server.unlink(link)
+        .Add { .. } | .Remove(_) => s.server.edit(changes(s.graph,action,s.stereo))
         .WrongDirection => s.message = "Choose one output and one input"
         .WrongFormat => s.message = "These ports have different media types"
         .Missing => s.message = "Port is no longer available"
     }
 }
+fn adjust(mut s: App) needs { pipewire.Pw } {
+    if s.drag == 7 {
+        let pan = bound((s.mouse.x-111.0)*2.0/balance_width(s)-1.0,-1.0,1.0)
+        s.server.set_balance(s.moving,if std.f64.abs(pan) < 0.045 { 0.0 } else { pan })
+        return
+    }
+    if s.drag == 6 {
+        let value = bound((s.mouse.x-detail_fader(s).x)/detail_track(s),0.0,1.0)
+        s.server.set_volume(s.moving,value)
+        return
+    }
+    if s.drag == 5 {
+        let value = bound((s.mouse.x-master_fader(s).x)/master_track(s),0.0,1.0)
+        s.server.set_volume(s.master,value)
+        return
+    }
+    let x = world(s).x
+    for n in s.graph.nodes {
+        if n.handle == s.moving {
+            s.server.set_volume(n.handle,bound((x-fader(n).x)/track(n),0.0,1.0))
+            return
+        }
+    }
+}
 fn press(mut s: App, h: Hit, button: f64) needs { pipewire.Pw } {
     s.message = ""
     if button == 3.0 {
-        if h.wire != 0 { s.server.unlink(h.wire) }
+        if h.wire != 0 { s.server.edit(changes(s.graph,Edit.Remove(h.wire),s.stereo)) }
         cancel(mut s)
         return
     }
+    if h.control >= INSPECT_TAB { inspector_action(mut s,h.control); return }
     if h.control != 0 { tool(mut s,h.control); return }
-    if s.mouse.y < TOP || s.mouse.y >= s.h-FOOT { return }
+    if h.master && button == 1.0 {
+        cancel(mut s)
+        s.drag = 5
+        adjust(mut s)
+        return
+    }
+    if s.mouse.y < TOP || s.mouse.y >= canvas_bottom(s) { return }
     s.start = s.mouse
+    s.dragged = false
     if button == 1.0 && h.port != 0 {
         s.wire = 0
         if s.selected == h.port { cancel(mut s) }
@@ -199,33 +482,37 @@ fn press(mut s: App, h: Hit, button: f64) needs { pipewire.Pw } {
         return
     }
     cancel(mut s)
-    if h.wire != 0 && button == 1.0 { s.wire = h.wire }
-    else if h.node != 0 && button == 1.0 {
+    if h.gain != 0 && button == 1.0 {
+        s.drag = 4
+        s.moving = h.gain
+        adjust(mut s)
+    } else if h.wire != 0 && button == 1.0 { s.wire = h.wire }
+    else if h.block != 0 && button == 1.0 {
         s.drag = 2
-        s.moving = h.node
-        for i in 0..s.graph.nodes.len() {
-            if s.graph.nodes[i].handle == h.node {
-                let n = s.graph.nodes.remove(i) ?? return
-                s.graph.nodes.push(move n)
-                for p in mut s.graph.ports {
-                    if p.node == i { p.node = s.graph.nodes.len()-1 }
-                    else if p.node > i { p.node -= 1 }
-                }
+        s.moving = h.block
+        for i in 0..s.graph.order.len() {
+            if s.graph.blocks[s.graph.order[i]].handle == h.block {
+                let index = s.graph.order.remove(i) ?? return
+                s.graph.order.push(index)
                 break
             }
         }
     } else { s.drag = 1 }
 }
-fn motion(mut s: App, p: Point) {
-    let dx = p.x - s.mouse.x
-    let dy = p.y - s.mouse.y
-    if s.drag == 1 { s.origin.x += dx; s.origin.y += dy }
-    if s.drag == 2 {
-        for n in mut s.graph.nodes {
-            if n.handle == s.moving { n.pos.x += dx/s.scale; n.pos.y += dy/s.scale }
-        }
+fn motion(mut s: App, p: Point) needs { pipewire.Pw } {
+    let from = s.mouse
+    if s.drag == 2 && !s.dragged {
+        if distance2(s.start,p) <= 16.0 { s.mouse = p; return }
+        s.dragged = true
+        from = s.start
     }
+    let dx = p.x - from.x
+    let dy = p.y - from.y
+    if (s.drag == 1 || s.drag == 2) && (dx != 0.0 || dy != 0.0) { s.manual = true }
+    if s.drag == 1 { s.origin.x += dx; s.origin.y += dy }
+    if s.drag == 2 { move_block(mut s.graph,s.moving,dx/s.scale,dy/s.scale) }
     s.mouse = p
+    if (s.drag == 4 || s.drag == 5 || s.drag == 6 || s.drag == 7) && dx != 0.0 { adjust(mut s) }
 }
 fn handle(mut s: App, event: Event) needs { pipewire.Pw } {
     let ev = event.kind
@@ -237,12 +524,17 @@ fn handle(mut s: App, event: Event) needs { pipewire.Pw } {
         s.origin.y += (h-s.h)/2.0
         s.w = w
         s.h = h
+        rebuild_inspector(mut s)
         if s.first_fit { fit(mut s) }
     } else if ev >= 3 && ev <= 6 {
         let p = if ev == 6 { s.mouse } else { Point { x: event.x, y: event.y } }
         motion(mut s,p)
         if ev == 4 { let h = hit(s); press(mut s,h,delta) }
         if ev == 5 {
+            if s.drag == 2 && !s.dragged {
+                let target = hit(s)
+                if target.block == s.moving { toggle_inspector(mut s,target) }
+            } else if s.drag == 1 && distance2(s.start,p) <= 16.0 { close_inspector(mut s) }
             if s.drag == 3 && distance2(s.start,p) > 16.0 {
                 let other = hit(s).port
                 if other != 0 && other != s.selected { patch(mut s,other) } else { cancel(mut s) }
@@ -250,11 +542,38 @@ fn handle(mut s: App, event: Event) needs { pipewire.Pw } {
             s.drag = 0
             s.moving = 0
         }
-        if ev == 6 { zoom(mut s,bound(1.0-delta*0.12,0.65,1.5),p) }
-    } else if ev == 7 { cancel(mut s) }
-    else if ev == 8 && s.wire != 0 { s.server.unlink(s.wire); cancel(mut s) }
+        if ev == 6 {
+            if p.y >= canvas_bottom(s) && p.y < footer_top(s) {
+                if delta != 0.0 { scroll_details(mut s,delta > 0.0,2) }
+            } else { zoom(mut s,bound(1.0-delta*0.12,0.65,1.5),p) }
+        }
+    } else if ev == 7 {
+        if s.selected == 0 && s.wire == 0 { close_inspector(mut s) }
+        cancel(mut s)
+    }
+    else if ev == 8 && s.wire != 0 { s.server.edit(changes(s.graph,Edit.Remove(s.wire),s.stereo)); cancel(mut s) }
     else if ev == 9 { tool(mut s,6) }
     else if ev == 10 { tool(mut s,5) }
     else if ev == 11 { tool(mut s,9) }
     else if ev == 12 { tool(mut s,7) }
+    else if ev == 13 { tool(mut s,8) }
+}
+
+test "device frame titles never intercept a cable or its stereo marker" {
+    let s = App { graph: example_graph(), w: 1100.0, h: 800.0 }
+    s.graph.nodes[0].pos = Point { x: 100.0, y: 200.0 }
+    s.graph.nodes[1].pos = Point { x: 700.0, y: 200.0 }
+    s.graph.nodes[1].inputs = 2
+    s.graph.ports[2].channel = "FL"
+    s.graph.ports.push(Port { handle: 22, id: 4, node: 1, row: 1, output: false, media: 1, label: "R" })
+    append_link(mut s.graph,0,2,100)
+    append_link(mut s.graph,1,3,101)
+    s.graph.blocks.push(Block { handle: 30, device: 48, pos: Point { x: 400.0, y: 265.0 }, w: 250.0, h: 500.0 })
+    s.graph.order.push(2)
+    s.mouse = Point { x: 450.0, y: 274.0 }
+    assert hit(s).wire == 100
+    s.mouse = Point { x: 531.0, y: 289.0 }
+    assert hit(s).wire == 100
+    s.stereo = false
+    assert hit(s).block == 30
 }

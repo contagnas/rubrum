@@ -1,0 +1,330 @@
+namespace rubrum
+
+// The selected card has a lifetime handle, even if PipeWire recycles its ID.
+// Cache wrapped rows across meter redraws, never native property pointers.
+struct Inspector {
+    // A frame and its playback card share controls but are distinct click targets.
+    selection: u32 = 0
+    handle: u32 = 0
+    tab: u32 = 0
+    offset: u64 = 0
+    rows: Vec<pipewire.Property> = []
+}
+const INSPECT_TAB: u32 = 20
+const INSPECT_CLOSE: u32 = 23
+const INSPECT_MUTE: u32 = 24
+const INSPECT_GAIN: u32 = 25
+const INSPECT_BALANCE: u32 = 26
+fn detail_height(s: App) -> f64 { bound(s.h*0.32,156.0,240.0) }
+fn detail_split(s: App) -> f64 { bound(s.w*0.33,260.0,408.0) }
+fn detail_track(s: App) -> f64 { detail_split(s)-172.0 }
+fn detail_fader(s: App) -> Point { Point { x: 24.0, y: footer_top(s)-34.0 } }
+fn balance_y(s: App) -> f64 { detail_fader(s).y-(if detail_height(s) >= 190.0 { 46.0 } else { 34.0 }) }
+fn balance_width(s: App) -> f64 { detail_split(s)-158.0 }
+fn visible_rows(s: App) -> u64 { ((detail_height(s)-54.0)/22.0).to_u64() }
+fn last_offset(s: App) -> u64 {
+    let total = s.inspect.rows.len()
+    let visible = visible_rows(s)
+    if total > visible { total-visible } else { 0u64 }
+}
+fn detail_node(s: App) -> Option<u64> {
+    for i in 0..s.graph.nodes.len() {
+        if s.graph.nodes[i].handle == s.inspect.handle { return .Some(i) }
+    }
+    .None
+}
+fn close_inspector(mut s: App) {
+    if s.drag == 6 || s.drag == 7 { cancel(mut s) }
+    s.inspect = Inspector {}
+}
+fn key_width(s: App) -> f64 { least(246.0,(s.w-detail_split(s)-60.0)*0.38) }
+fn chunk_end(text: str, at: u64, limit: u64) -> u64 {
+    text.floor_char_boundary(std.num.min<u64>(at+std.num.max<u64>(4,limit),text.len()))
+}
+fn add_detail(mut rows: Vec<pipewire.Property>, key: str, value: str, keys: u64, values: u64) {
+    let a = 0u64
+    let b = 0u64
+    while a < key.len() || b < value.len() {
+        let x = chunk_end(key,a,keys)
+        let y = chunk_end(value,b,values)
+        rows.push(pipewire.Property { key: key[a..x].clone(), value: value[b..y].clone() })
+        a = x
+        b = y
+    }
+}
+fn rebuild_inspector(mut s: App) {
+    if s.inspect.handle == 0 { return }
+    let i = detail_node(s) ?? { close_inspector(mut s); return }
+    let n = s.graph.nodes[i]
+    if s.inspect.selection != s.graph.blocks[n.block].handle { s.inspect.selection = n.handle }
+    let tab = if n.device == 0 && s.inspect.tab == 1 { 0u32 } else { s.inspect.tab }
+    let rows: Vec<pipewire.Property> = []
+    if s.w < 400.0 { return }
+    let keys = (key_width(s)/9.0).to_u64()
+    let values = ((s.w-detail_split(s)-key_width(s)-60.0)/9.0).to_u64()
+    for o in s.server.objects {
+        if tab == 0 {
+            if o.kind != pipewire.Kind.Node || o.id != n.id { continue }
+        } else if tab == 1 {
+            if o.kind != pipewire.Kind.Device || o.id != n.device { continue }
+        } else {
+            if o.kind != pipewire.Kind.Input && o.kind != pipewire.Kind.Output { continue }
+            let p = port_index(s.graph,o.handle) ?? continue
+            if s.graph.ports[p].node != i { continue }
+            let side = if o.kind == pipewire.Kind.Output { "Output" } else { "Input" }
+            add_detail(mut rows,"${side} #${o.id}",o.label,keys,values)
+        }
+        for prop in o.props {
+            add_detail(mut rows,prop.key,prop.value.replace("\n"," "),keys,values)
+        }
+    }
+    s.inspect.tab = tab
+    s.inspect.rows = move rows
+    s.inspect.offset = std.num.min<u64>(s.inspect.offset,last_offset(s))
+}
+fn toggle_inspector(mut s: App, h: Hit) {
+    let selection = if h.node != 0 { h.node } else { h.block }
+    if selection == 0 { return }
+    if s.inspect.selection == selection {
+        close_inspector(mut s)
+        return
+    }
+    let target = h.node
+    let tab = 0u32
+    if target == 0 {
+        // A frame click shows the hardware tab. The named playback card
+        // supplies the controls, falling back to another member.
+        tab = 1
+        for b in s.graph.blocks {
+            if b.handle != h.block || b.device == 0 { continue }
+            for i in b.members {
+                let item = s.graph.nodes[i]
+                if target == 0 || item.audio { target = item.handle }
+                if item.role.contains("Sink") { break }
+            }
+        }
+    }
+    if target == 0 { return }
+    s.inspect = Inspector { selection, handle: target, tab }
+    rebuild_inspector(mut s)
+}
+fn scroll_details(mut s: App, down: bool, amount: u64) {
+    if down { s.inspect.offset = std.num.min<u64>(last_offset(s),s.inspect.offset+amount) }
+    else { s.inspect.offset -= std.num.min<u64>(s.inspect.offset,amount) }
+}
+fn detail_hit(s: App) -> Hit {
+    let y = canvas_bottom(s)
+    let x = detail_split(s)
+    let i = detail_node(s) ?? return Hit {}
+    for k in 0..3u64 {
+        if k == 1 && s.graph.nodes[i].device == 0 { continue }
+        if inside(s.mouse,x+16.0+k.to_f64()*72.0,y+9.0,70.0,30.0) { return Hit { control: INSPECT_TAB+k.to_u32() } }
+    }
+    if inside(s.mouse,s.w-46.0,y+8.0,32.0,32.0) { return Hit { control: INSPECT_CLOSE } }
+    let a = detail_fader(s)
+    if inside(s.mouse,102.0,balance_y(s)-13.0,balance_width(s)+18.0,26.0) && s.server.balance(s.inspect.handle) is .Some(_) {
+        return Hit { control: INSPECT_BALANCE }
+    }
+    if inside(s.mouse,x-96.0,a.y-16.0,76.0,32.0) && s.server.muted(s.inspect.handle) is .Some(_) {
+        return Hit { control: INSPECT_MUTE }
+    }
+    if inside(s.mouse,a.x-9.0,a.y-16.0,detail_track(s)+18.0,32.0) && s.server.volume(s.inspect.handle) is .Some(_) {
+        return Hit { control: INSPECT_GAIN }
+    }
+    Hit {}
+}
+fn inspector_action(mut s: App, k: u32) needs { pipewire.Pw } {
+    cancel(mut s)
+    if k == INSPECT_CLOSE { close_inspector(mut s) }
+    else if k == INSPECT_GAIN || k == INSPECT_BALANCE {
+        s.drag = if k == INSPECT_GAIN { 6u32 } else { 7u32 }
+        s.moving = s.inspect.handle
+        adjust(mut s)
+    } else if k == INSPECT_MUTE {
+        let muted = s.server.muted(s.inspect.handle) ?? return
+        s.server.set_mute(s.inspect.handle,!muted)
+    } else {
+        s.inspect.tab = k-INSPECT_TAB
+        s.inspect.offset = 0
+        rebuild_inspector(mut s)
+    }
+}
+
+fn draw_inspector(mut canvas: canvas.Frame, s: App, h: Hit) {
+    let index = detail_node(s) ?? return
+    let n = s.graph.nodes[index]
+    let x = detail_split(s)
+    let y = canvas_bottom(s)
+    let a = detail_fader(s)
+    let high = detail_height(s)
+    canvas.rect(0.0,y,s.w,high,0.0,BAR)
+    canvas.rect(0.0,y,s.w,1.0,0.0,BORDER)
+    canvas.rect(x,y+1.0,s.w-x,high-1.0,0.0,0x131314)
+    canvas.rect(x,y,1.0,high,0.0,EDGE)
+    icon(mut canvas,36.0,y+34.0,n)
+    label(mut canvas,64.0,y+24.0,x-80.0,15.0,650,TEXT,n.label)
+    let status = ""
+    for o in s.server.objects {
+        if o.kind == pipewire.Kind.Node && o.id == n.id && o.state != "" { status = "  ·  ${o.state}"; break }
+    }
+    label(mut canvas,64.0,y+44.0,x-80.0,12.0,500,DIM,"${role(n)}  ·  #${n.id}${status}")
+    let detail = if n.device != 0 { "${device_label(s.graph,n.device)}   ·   Device #${n.device}" } else { n.role.clone() }
+    label(mut canvas,21.0,y+(if high >= 190.0 { 76.0 } else { 64.0 }),x-36.0,13.0,600,PORT_TEXT,detail)
+    if high >= 190.0 {
+        let primary = if n.handle == s.master { "   ·   Default output" } else { "" }
+        label(mut canvas,21.0,y+96.0,x-36.0,12.0,500,DIM,"${n.inputs} in   ·   ${n.outputs} out${primary}")
+    }
+    let mute = s.server.muted(n.handle)
+    if high >= 222.0 { canvas.rect(20.0,a.y-79.0,x-40.0,1.0,0.0,EDGE) }
+    if s.server.balance(n.handle) is .Some(pan) {
+        let v = balance_y(s)
+        let w = balance_width(s)
+        let mid = 111.0+w*0.5
+        let thumb = mid+w*pan*0.5
+        label(mut canvas,21.0,v,61.0,12.5,600,PORT_TEXT,"Balance")
+        label(mut canvas,91.0,v,14.0,12.0,600,DIM,"L")
+        label(mut canvas,x-32.0,v,14.0,12.0,600,DIM,"R")
+        canvas.rect(111.0,v-2.0,w,4.0,2.0,BORDER)
+        canvas.rect(least(mid,thumb),v-2.0,std.f64.abs(thumb-mid),4.0,2.0,ACCENT)
+        canvas.rect(mid-1.0,v-5.0,2.0,10.0,1.0,GRIP)
+        dot(mut canvas,thumb,v,if h.control == INSPECT_BALANCE || s.drag == 7 { 7.0 } else { 5.0 },TEXT)
+    }
+    if s.server.volume(n.handle) is .Some(level) {
+        slider(mut canvas,a,detail_track(s),level,h.control == INSPECT_GAIN || s.drag == 6)
+    } else {
+        label(mut canvas,21.0,a.y,x-120.0,12.0,500,DIM,if mute is .None { "No writable audio controls" } else { "No volume control" })
+    }
+    if mute is .Some(on) {
+        let _ = toggle_bg(mut canvas,x-96.0,a.y,76.0,on,h.control == INSPECT_MUTE)
+        label(mut canvas,x-(if on { 83.0 } else { 75.0 }),a.y,62.0,12.5,600,TEXT,if on { "Unmute" } else { "Mute" })
+    }
+    let names: [str; 3] = ["Node","Device","Ports"]
+    for k in 0..3u64 {
+        let left = x+16.0+k.to_f64()*72.0
+        let active = s.inspect.tab == k.to_u32()
+        let disabled = k == 1 && n.device == 0
+        if active || h.control == INSPECT_TAB+k.to_u32() {
+            canvas.rect(left,y+9.0,70.0,30.0,7.0,if active { ACTIVE } else { BUTTON })
+        }
+        let ink = if disabled { GRIP } else if active { TEXT } else { DIM }
+        label(mut canvas,left+(if k == 1 { 12.0 } else { 17.0 }),y+24.0,54.0,13.0,600,ink,names[k])
+    }
+    let end = std.num.min<u64>(s.inspect.rows.len(),s.inspect.offset+visible_rows(s))
+    if h.control == INSPECT_CLOSE { canvas.rect(s.w-46.0,y+8.0,32.0,32.0,7.0,HOVER) }
+    canvas.line(s.w-35.0,y+19.0,s.w-25.0,y+29.0,1.8,TEXT)
+    canvas.line(s.w-35.0,y+29.0,s.w-25.0,y+19.0,1.8,TEXT)
+    canvas.rect(x+16.0,y+46.0,s.w-x-36.0,1.0,0.0,EDGE)
+    if end == 0 { label(mut canvas,x+23.0,y+65.0,s.w-x-48.0,13.0,500,DIM,"No properties reported") }
+    for i in s.inspect.offset..end {
+        let row = s.inspect.rows[i]
+        let v = y+63.0+(i-s.inspect.offset).to_f64()*22.0
+        let value = x+36.0+key_width(s)
+        label(mut canvas,x+23.0,v,key_width(s),12.5,500,DIM,row.key)
+        label(mut canvas,value,v,s.w-value-24.0,12.5,500,TEXT,row.value)
+    }
+    if s.inspect.rows.len() > visible_rows(s) {
+        let track = high-62.0
+        let thumb = most(12.0,track*visible_rows(s).to_f64()/s.inspect.rows.len().to_f64())
+        let pos = (track-thumb)*s.inspect.offset.to_f64()/last_offset(s).to_f64()
+        canvas.rect(s.w-12.0,y+53.0+pos,3.0,thumb,1.5,GRIP)
+    }
+}
+
+test "wrapped inspector rows preserve multibyte property names and values" {
+    let rows: Vec<pipewire.Property> = []
+    add_detail(mut rows,"node.name","Unit 1 🎙 音声",6,8)
+    let key = ""
+    let value = ""
+    for row in rows {
+        key = "${key}${row.key}"
+        value = "${value}${row.value}"
+    }
+    assert key == "node.name" && value == "Unit 1 🎙 音声"
+}
+
+test "device click, scrolling, and stale selection after node replacement" {
+    let s = App { w: 760.0, h: 420.0 }
+    s.server.objects = [
+        pipewire.Object { kind: .Device, id: 48, handle: 1, label: "M2",
+            props: [pipewire.Property { key: "device.nick", value: "M2" }] },
+        pipewire.Object { kind: .Node, id: 49, handle: 2, device: 48, detail: "Audio/Sink" },
+        pipewire.Object { kind: .Input, id: 50, handle: 3, owner: 49, detail: "audio" }
+    ]
+    refresh(mut s)
+    toggle_inspector(mut s,Hit { block: 1 })
+    assert s.inspect.handle == 2 && s.inspect.tab == 1
+    assert s.inspect.rows[0].value == "M2"
+    assert canvas_bottom(s) < footer_top(s)
+    let before = s.scale
+    for _ in 0..10u64 { s.inspect.rows.push(pipewire.Property { key: "test", value: "test" }) }
+    scroll_details(mut s,true,100)
+    assert s.inspect.offset == last_offset(s) && s.scale == before
+    scroll_details(mut s,false,100)
+    assert s.inspect.offset == 0
+    toggle_inspector(mut s,Hit { block: 1 })
+    assert s.inspect.handle == 0 && canvas_bottom(s) == footer_top(s)
+    toggle_inspector(mut s,Hit { block: 1 })
+    s.server.objects[1].handle = 4
+    refresh(mut s)
+    assert s.inspect.handle == 0 && canvas_bottom(s) == footer_top(s)
+}
+
+test "a second click toggles only the same header, even after changing tabs" {
+    let s = App { w: 1220.0, h: 800.0 }
+    s.server.objects = [
+        pipewire.Object { kind: .Device, id: 48, handle: 1, label: "M2" },
+        pipewire.Object { kind: .Node, id: 49, handle: 2, device: 48, detail: "Audio/Sink" },
+        pipewire.Object { kind: .Input, id: 50, handle: 3, owner: 49, detail: "audio" },
+        pipewire.Object { kind: .Node, id: 51, handle: 4, device: 48, detail: "Audio/Source" },
+        pipewire.Object { kind: .Output, id: 52, handle: 5, owner: 51, detail: "audio" }
+    ]
+    refresh(mut s)
+    let frame = Hit { block: 1 }
+    let sink = Hit { block: 1, node: 2 }
+    let source = Hit { block: 1, node: 4 }
+    toggle_inspector(mut s,frame)
+    toggle_inspector(mut s,sink)
+    assert s.inspect.handle == 2 && s.inspect.tab == 0
+    toggle_inspector(mut s,source)
+    assert s.inspect.handle == 4
+    s.inspect.tab = 2
+    refresh(mut s)
+    toggle_inspector(mut s,source)
+    assert s.inspect.handle == 0
+    toggle_inspector(mut s,sink)
+    toggle_inspector(mut s,frame)
+    assert s.inspect.tab == 1 && s.inspect.handle == 2
+    s.inspect.tab = 0
+    refresh(mut s)
+    toggle_inspector(mut s,frame)
+    assert s.inspect.handle == 0
+}
+
+test "the inspector preserves the canvas before and after manual navigation" {
+    let s = App { w: 1220.0, h: 800.0, graph: example_graph() }
+    arrange(mut s.graph,true)
+    fit(mut s)
+    let origin = s.origin
+    let scale = s.scale
+    toggle_inspector(mut s,Hit { node: 10, block: 10 })
+    assert s.inspect.handle == 10
+    assert distance2(s.origin,origin) == 0.0 && s.scale == scale
+    toggle_inspector(mut s,Hit { node: 20, block: 20 })
+    assert s.inspect.handle == 20
+    assert distance2(s.origin,origin) == 0.0 && s.scale == scale
+
+    // Explicit Fit still uses the space above the panel. Closing preserves it.
+    fit(mut s)
+    let fitted = s.origin
+    let fitted_scale = s.scale
+    close_inspector(mut s)
+    assert distance2(s.origin,fitted) == 0.0 && s.scale == fitted_scale
+
+    // A low card may be covered by the panel. Never pan it into view.
+    zoom(mut s,0.8,canvas_center(s))
+    s.origin.y = footer_top(s)-60.0
+    let panned = s.origin
+    let zoomed = s.scale
+    toggle_inspector(mut s,Hit { node: 10, block: 10 })
+    assert distance2(s.origin,panned) == 0.0 && s.scale == zoomed
+}

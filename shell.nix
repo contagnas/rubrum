@@ -44,6 +44,6 @@ in pkgs.mkShell {
   NIX_CFLAGS_COMPILE = "-I${pkgs.freetype.dev}/include/freetype2 -I${pkgs.harfbuzz.dev}/include/harfbuzz";
   NIX_LDFLAGS = "-L${pkgs.lib.getLib pkgs.pipewire}/lib";
   packages = with pkgs; [ blood clang ] ++ desktop ++ lib.optionals withTests [
-    (lib.getBin pipewire) xdotool (pkgs.xorg-server or pkgs.xorg.xorgserver)
+    (lib.getBin pipewire) (lib.getBin imagemagick) xdotool (pkgs.xorg-server or pkgs.xorg.xorgserver)
   ];
 }

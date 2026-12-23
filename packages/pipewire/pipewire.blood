@@ -17,12 +17,30 @@ pub extern service Pw {
     fn sync(core: u64, id: u32, seq: i32) -> i32 = "pw_core_sync"
     fn subscribe(core: u64, hook: u64, table: u64, data: u64) -> i32 = "pw_core_add_listener"
     fn listen(registry: u64, hook: u64, table: u64, data: u64) -> i32 = "pw_registry_add_listener"
+    fn filter(core: u64, name: std.ffi.CStr, props: u64) -> u64 = "pw_filter_new"
+    fn add_port(filter: u64, direction: u32, flags: u32, size: u64, props: u64, params: u64, count: u32) -> u64 = "pw_filter_add_port"
+    fn filter_listener(filter: u64, hook: u64, table: u64, data: u64) = "pw_filter_add_listener"
+    fn filter_connect(filter: u64, flags: u32, params: u64, count: u32) -> i32 = "pw_filter_connect"
+    fn filter_id(filter: u64) -> u32 = "pw_filter_get_node_id"
+    fn filter_destroy(filter: u64) = "pw_filter_destroy"
+    fn dequeue(port: u64) -> u64 = "pw_filter_dequeue_buffer"
+    fn recycle(port: u64, buffer: u64) -> i32 = "pw_filter_queue_buffer"
+    @c_symbol("blood_pw_process") fn on_process() -> std.ffi.CFn<fn(u64,u64)>;
+    fn bind(registry: u64, id: u32, interface: std.ffi.CStr, version: u32, size: u64) -> u64 = "pw_registry_bind"
+    fn object_listener(proxy: u64, hook: u64, table: u64, data: u64) = "pw_proxy_add_object_listener"
+    @c_symbol("blood_pw_metadata") fn on_metadata() -> std.ffi.CFn<fn(u64,u32,Option<std.ffi.CStr>,Option<std.ffi.CStr>,Option<std.ffi.CStr>)->i32>;
+    @c_symbol("blood_pw_info") fn on_info() -> std.ffi.CFn<fn(u64,u64)>;
+    fn node_listener(node: u64, hook: u64, table: u64, data: u64) -> i32 = "pw_node_add_listener"
+    fn subscribe_params(node: u64, @ptr ids: [u32], count: u32) -> i32 = "pw_node_subscribe_params"
+    fn set_param(node: u64, id: u32, flags: u32, @ptr pod: [u32]) -> i32 = "pw_node_set_param"
+    @c_symbol("blood_pw_param") fn on_param() -> std.ffi.CFn<fn(u64,i32,u32,u32,u32,u64)>;
     fn destroy(proxy: u64) = "pw_proxy_destroy"
     fn create(core: u64, factory: std.ffi.CStr, interface: std.ffi.CStr, version: u32, dict: u64, size: u64) -> u64 = "pw_core_create_object"
     fn remove(registry: u64, id: u32) -> i32 = "pw_registry_destroy"
     fn props(text: std.ffi.CStr) -> u64 = "pw_properties_new_string"
     fn copy(dict: u64) -> u64 = "pw_properties_new_dict"
     fn free(props: u64) = "pw_properties_free"
+    fn next_key(props: u64, @ptr mut state: [u64]) -> Option<std.ffi.CStr> = "pw_properties_iterate"
     fn get(props: u64, key: std.ffi.CStr) -> Option<std.ffi.CStr> = "pw_properties_get"
     fn core_data(core: u64) -> std.ffi.MutPtr<u64> = "pw_core_get_user_data"
     fn proxy_data(proxy: u64) -> std.ffi.MutPtr<u64> = "pw_proxy_get_user_data"
@@ -33,20 +51,36 @@ pub extern service Pw {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Node, Input, Output, Link }
+pub enum Kind { Node, Input, Output, Link, Device }
+
+pub struct Property { key: str, value: str }
 
 // IDs belong to PipeWire. Handles refer to one specific lifetime of an ID,
 // including across a disconnect and reconnect.
 pub struct Object {
     id: u32, handle: u32, kind: Kind
     owner: u32 = 0, output: u32 = 0, input: u32 = 0
-    label: str = "", detail: str = ""
+    name: str = "", label: str = "", detail: str = "", channel: str = "", group: str = ""
+    writable: bool = false
+    props: Vec<Property> = [], registry_props: Option<Vec<Property>> = .None, state: str = ""
+    device: u32 = 0, card: str = "", link_group: str = ""
 }
+
+@derive(Copy)
+struct Watcher { id: u32, proxy: u64 }
 
 pub struct Server {
     online: bool = false
     objects: Vec<Object> = []
     warning: str = ""
+    audio_changed: bool = false
+    props_changed: bool = false
+    priv metadata: u64 = 0
+    priv metadata_id: u32 = 0
+    priv default_sink: str = ""
+    priv sampled: u64 = 0
+    priv watchers: Vec<Watcher> = []
+    priv mixers: Vec<Mixer> = []
     priv queue: u64 = 0
     priv pwloop: u64 = 0
     priv ctx: u64 = 0
@@ -54,7 +88,7 @@ pub struct Server {
     priv registry: u64 = 0
     priv initial: i32 = -1
     priv pending: i32 = -1
-    priv created: u64 = 0
+    priv created: Vec<u64> = []
     priv serial: u32 = 0
     priv retry_at: u64 = 0
     priv clear_at: u64 = 0
@@ -65,6 +99,7 @@ pub fn Server.new() -> Server { Server {} }
 
 struct Event {
     kind: u32, id: u32 = 0, payload: u64 = 0, message: str = ""
+    writable: bool = false, gain: Gain = Gain {}
 }
 
 const PW_NODE: u32 = 20
@@ -74,6 +109,12 @@ const PW_REMOVED: u32 = 23
 const PW_DONE: u32 = 24
 const PW_ERROR: u32 = 25
 const PW_LOST: u32 = 26
+const PW_GAIN: u32 = 27
+const PW_METADATA: u32 = 28
+const PW_DEFAULT: u32 = 29
+const PW_DEVICE: u32 = 30
+const PW_INFO: u32 = 31
+const PW_STATE: u32 = 32
 
 // The non-threaded PipeWire loop invokes listeners on the calling thread.
 // Pass a stable Blood box token through the opaque listener data parameter.
@@ -85,15 +126,18 @@ fn enqueue(q: u64, move e: Event) {
 
 // Copy the borrowed dictionary before returning to the PipeWire loop.
 @c_fn("blood_pw_global")
-pub fn on_global(q: u64,id: u32,_perm: u32,interface: std.ffi.CStr,_v: u32,dict: u64) needs { Pw } {
+pub fn on_global(q: u64,id: u32,perm: u32,interface: std.ffi.CStr,_v: u32,dict: u64) needs { Pw } {
     if dict == 0 { return }
     let t = interface.to_str() ?? return
     let kind = if t == "PipeWire:Interface:Node" { PW_NODE }
         else if t == "PipeWire:Interface:Port" { PW_PORT }
         else if t == "PipeWire:Interface:Link" { PW_LINK }
+        else if t == "PipeWire:Interface:Device" { PW_DEVICE }
+        else if t == "PipeWire:Interface:Metadata" { PW_METADATA }
         else { return }
+    // PW_PERM_W | PW_PERM_X is required for node parameter writes.
     let payload = Pw.copy(dict)
-    if payload != 0 { enqueue(q,Event { kind, id, payload }) }
+    if payload != 0 { enqueue(q,Event { kind, id, payload, writable: (perm & 192u32) == 192 }) }
 }
 @c_fn("blood_pw_removed")
 pub fn on_removed(q: u64,id: u32) { enqueue(q,Event { kind: PW_REMOVED, id }) }
@@ -111,15 +155,60 @@ fn property(props: u64, key: std.ffi.CStr) -> str needs { Pw } {
     let value = Pw.get(props,key) ?? return ""
     value.to_str() ?? ""
 }
+// The event owns the native dictionary until discard(). Retain Blood strings
+// so the UI can inspect any key, including vendor-specific properties.
+fn read_props(dict: u64) -> Vec<Property> needs { Pw } {
+    let state: [u64; 1] = [0]
+    let props: Vec<Property> = []
+    loop {
+        let raw = Pw.next_key(dict,mut state) ?? break
+        let key = raw.to_str() ?? continue
+        props.push(Property { key, value: property(dict,raw) })
+    }
+    move props
+}
+
+// A global can advertise extra properties that are absent in object info.
+// Keep the registry baseline, replacing the live portion on each change.
+fn update_props(mut o: Object, move info: Vec<Property>) {
+    if o.registry_props is .None { o.registry_props = .Some(o.props.clone()) }
+    let initial = o.registry_props ?? return
+    for prop in initial {
+        if !(for p in info { if p.key == prop.key { break true } } else { false }) {
+            info.push(prop.clone())
+        }
+    }
+    o.props = move info
+}
+
+test "info refresh drops stale keys, retains registry data and prefers live values" {
+    let obj = Object { id: 2, handle: 8, kind: .Device, props: [
+        Property { key: "device.nick", value: "M2" }, Property { key: "test", value: "old" }
+    ] }
+    update_props(mut obj,[Property { key: "temp", value: "x" }])
+    update_props(mut obj,[Property { key: "test", value: "current" }])
+    assert obj.props.len() == 2 && obj.props[0].value == "current" && obj.props[1].value == "M2"
+}
+
 fn read_object(e: Event, handle: u32) -> Option<Object> needs { Pw } {
     let p = e.payload
+    if e.kind == PW_DEVICE {
+        let label = property(p,c"device.nick")
+        if label == "" { label = property(p,c"device.description") }
+        if label == "" { label = "Device" }
+        return .Some(Object { kind: .Device, id: e.id, handle, label, detail: property(p,c"device.api") })
+    }
     if e.kind == PW_NODE {
+        let name = property(p,c"node.name")
+        if name == "rubrum.levels" { return .None }
         let label = property(p,c"node.description")
         if label == "" { label = property(p,c"node.nick") }
         if label == "" { label = property(p,c"application.name") }
-        if label == "" { label = property(p,c"node.name") }
+        if label == "" { label = name.clone() }
         if label == "" { label = "Unnamed" }
-        return .Some(Object { kind: .Node, id: e.id, handle, label, detail: property(p,c"media.class") })
+        let device = std.num.parse_u32(property(p,c"device.id")) ?? 0u32
+        return .Some(Object { kind: .Node, id: e.id, handle, name, label, device,
+            writable: e.writable, detail: property(p,c"media.class") })
     }
     if e.kind == PW_PORT {
         let owner = std.num.parse_u32(property(p,c"node.id")) ?? return .None
@@ -129,7 +218,8 @@ fn read_object(e: Event, handle: u32) -> Option<Object> needs { Pw } {
         if label == "" { label = property(p,c"port.alias") }
         if label == "" { label = "Unnamed" }
         let kind = if dir == "out" { Kind.Output } else { Kind.Input }
-        return .Some(Object { kind, id: e.id, handle, owner, label, detail: property(p,c"format.dsp") })
+        return .Some(Object { kind, id: e.id, handle, owner, label, detail: property(p,c"format.dsp"),
+            channel: property(p,c"audio.channel"), group: property(p,c"port.group") })
     }
     let output = std.num.parse_u32(property(p,c"link.output.port")) ?? return .None
     let input = std.num.parse_u32(property(p,c"link.input.port")) ?? return .None
@@ -142,6 +232,51 @@ fn read_object(e: Event, handle: u32) -> Option<Object> needs { Pw } {
 const HOOK: u64 = 6
 const CORE_SLOTS: u64 = 10
 const REGISTRY_SLOTS: u64 = 3
+
+// Device and physical MIDI port info both expose api.alsa.card. A shared
+// MIDI bridge may host ports from several cards. Inspect each separately.
+fn watch_card(mut p: Server, o: Object, interface: std.ffi.CStr) needs { Pw, std.Unsafe } {
+    let proxy = Pw.bind(p.registry,o.id,interface,3,(HOOK+6)*8)
+    if proxy == 0 { return }
+    let mem = Pw.proxy_data(proxy)
+    for i in 0..(HOOK+6) { mem.write_at(i,0) }
+    mem.write_at(HOOK+1,Pw.on_info().raw())
+    mem.write_at(HOOK+3,p.queue)
+    mem.write_at(HOOK+4,o.handle.to_u64())
+    mem.write_at(HOOK+5,2)
+    Pw.object_listener(proxy,mem.raw(),mem.add(HOOK).raw(),mem.add(HOOK+3).raw())
+    p.watchers.push(Watcher { id: o.id, proxy })
+}
+
+// On 64-bit Linux pw_device_info and pw_port_info store the props
+// dictionary at word 2. pw_node_info stores it at word 6.
+@c_fn("blood_pw_info")
+pub fn on_info(data: u64, info: u64) {
+    provide { Pw, std.Unsafe } {
+        let ctx = std.ffi.Ptr.from_raw<u64>(data)
+        let words = std.ffi.Ptr.from_raw<u64>(info)
+        let slot = ctx.read_at(2)
+        if slot == 6 {
+            let mask = words.read_at(2)
+            if (mask & 4u64) != 0 {
+                let state = match std.ffi.Ptr.from_raw<i32>(info).read_at(8) {
+                    0 => "Creating"
+                    1 => "Suspended"
+                    2 => "Idle"
+                    3 => "Running"
+                    _ => "Error"
+                }
+                enqueue(ctx.read(),Event { kind: PW_STATE, id: ctx.read_at(1).to_u32(), message: state })
+            }
+            if (mask & 8u64) == 0 { return }
+        }
+        if slot == 2 && (words.read_at(1) & 1u64) == 0 { return }
+        let dict = words.read_at(slot)
+        if dict == 0 { return }
+        let payload = Pw.copy(dict)
+        if payload != 0 { enqueue(ctx.read(),Event { kind: PW_INFO, id: ctx.read_at(1).to_u32(), payload }) }
+    }
+}
 
 fn listen(mut p: Server) -> bool needs { Pw, std.Unsafe } {
     p.pwloop = Pw.new_loop(0)
@@ -174,7 +309,10 @@ fn discard(move events: Vec<Event>) needs { Pw } {
     for e in events { if e.payload != 0 { Pw.free(e.payload) } }
 }
 fn disconnect(mut p: Server) needs { Pw } {
-    if p.created != 0 { Pw.destroy(p.created) }
+    release_links(mut p)
+    for w in p.watchers { Pw.destroy(w.proxy) }
+    for m in p.mixers { close_mixer(m) }
+    if p.metadata != 0 { Pw.destroy(p.metadata) }
     if p.registry != 0 { Pw.destroy(p.registry) }
     if p.core != 0 { let _ = Pw.disconnect(p.core) }
     if p.ctx != 0 { Pw.destroy_context(p.ctx) }
@@ -207,6 +345,8 @@ fn warn(mut p: Server, msg: str) {
 // Call once per pump with a monotonic nanosecond clock. Returns true when
 // the registry, connection status or a warning has changed.
 pub fn Server.update(mut p: Server, now: u64) -> bool needs { Pw, std.Unsafe } {
+    p.audio_changed = false
+    p.props_changed = false
     p.now = now
     if p.queue == 0 || now < p.retry_at { return false }
     if p.core == 0 && !listen(mut p) { disconnect(mut p); return false }
@@ -231,20 +371,77 @@ pub fn Server.update(mut p: Server, now: u64) -> bool needs { Pw, std.Unsafe } {
         } else if e.kind == PW_ERROR {
             warn(mut p,e.message)
             changed = true
+        } else if e.kind == PW_METADATA {
+            if p.metadata == 0 && property(e.payload,c"metadata.name") == "default" {
+                watch_default(mut p,e.id)
+            }
+        } else if e.kind == PW_DEFAULT {
+            if p.metadata != 0 {
+                p.default_sink = sink_name(e.message)
+                p.audio_changed = true
+            }
+        } else if e.kind == PW_GAIN {
+            for m in mut p.mixers {
+                if m.handle == e.id {
+                    update_gain(mut m.gain,e.gain)
+                    p.audio_changed = true
+                    break
+                }
+            }
+        } else if e.kind == PW_STATE {
+            for o in mut p.objects {
+                if o.handle == e.id { o.state = e.message.clone(); p.audio_changed = true; break }
+            }
+        } else if e.kind == PW_INFO {
+            for o in mut p.objects {
+                if o.handle != e.id { continue }
+                update_props(mut o,read_props(e.payload))
+                p.props_changed = true
+                p.audio_changed = true
+                let key = if o.kind == Kind.Node { c"node.link-group" } else { c"api.alsa.card" }
+                let value = property(e.payload,key)
+                if o.kind == Kind.Node {
+                    if value != o.link_group { o.link_group = value; changed = true }
+                } else if value != o.card { o.card = value; changed = true }
+                break
+            }
         } else if e.payload != 0 {
             p.serial += 1
-            if read_object(e,p.serial) is .Some(obj) { p.objects.push(move obj); changed = true }
+            if read_object(e,p.serial) is .Some(obj) {
+                if obj.kind != Kind.Link { obj.props = read_props(e.payload) }
+                if obj.kind == Kind.Device {
+                    watch_card(mut p,obj,c"PipeWire:Interface:Device")
+                } else if (obj.kind == Kind.Input || obj.kind == Kind.Output) && property(e.payload,c"port.physical") == "true" &&
+                        (obj.detail.contains("midi") || obj.detail.contains("MIDI")) {
+                    watch_card(mut p,obj,c"PipeWire:Interface:Port")
+                }
+                p.objects.push(move obj)
+                changed = true
+            }
         } else if e.kind == PW_REMOVED {
+            if p.metadata != 0 && p.metadata_id == e.id {
+                Pw.destroy(p.metadata)
+                p.metadata = 0
+                p.default_sink = ""
+                p.audio_changed = true
+            }
             for i in 0..p.objects.len() {
                 if p.objects[i].id == e.id {
                     let _ = p.objects.remove(i) ?? break
+                    for j in 0..p.watchers.len() {
+                        if p.watchers[j].id == e.id {
+                            let w = p.watchers.remove(j) ?? break
+                            Pw.destroy(w.proxy)
+                            break
+                        }
+                    }
                     changed = true
                     break
                 }
             }
         } else if e.kind == PW_DONE {
             if p.pending == e.id.to_i32() {
-                if p.created != 0 { Pw.destroy(p.created); p.created = 0 }
+                release_links(mut p)
                 p.pending = -1
             }
             if p.initial == e.id.to_i32() { p.online = true; p.initial = -1; changed = true }
@@ -252,6 +449,8 @@ pub fn Server.update(mut p: Server, now: u64) -> bool needs { Pw, std.Unsafe } {
     }
     discard(move events)
     if lost { disconnect(mut p); return true }
+    if changed && p.online { sync_audio(mut p) }
+    if p.online { read_levels(mut p) }
     changed && p.online
 }
 pub fn Server.lookup(p: Server, handle: u32, kind: Kind) -> Option<u64> {
@@ -271,34 +470,48 @@ test "lookup ignores a recycled global ID and a handle of the wrong kind" {
     assert server.lookup(11,.Output) is .Some(0)
 }
 
-fn link_props(a: Object,b: Object) -> u64 needs { Pw } {
-    let args = "object.linger=true link.output.node=${a.owner} link.output.port=${a.id} link.input.node=${b.owner} link.input.port=${b.id}"
+fn properties(args: str) -> u64 needs { Pw } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(args) ?? return 0
         Pw.props(text)
     }
 }
-pub fn Server.link(mut p: Server, output: u32,input: u32) needs { Pw } {
-    edit(mut p,output,input,0)
+
+fn link_props(a: Object,b: Object) -> u64 needs { Pw } {
+    let args = "object.linger=true link.output.node=${a.owner} link.output.port=${a.id} link.input.node=${b.owner} link.input.port=${b.id}"
+    properties(args)
+}
+pub fn Server.link(mut p: Server, output: u32, input: u32) needs { Pw } {
+    p.edit([Change { output, input }])
 }
 pub fn Server.unlink(mut p: Server, link: u32) needs { Pw } {
-    if link != 0 { edit(mut p,0,0,link) }
+    if link != 0 { p.edit([Change { remove: link }]) }
 }
-fn edit(mut p: Server, output: u32,input: u32,link: u32) needs { Pw } {
+fn release_links(mut p: Server) needs { Pw } {
+    for proxy in p.created { Pw.destroy(proxy) }
+    p.created = []
+}
+
+// Submit both channels before the same sync barrier. The factory proxies
+// must stay alive until the daemon has processed all the requests.
+@derive(Copy)
+pub struct Change { output: u32 = 0, input: u32 = 0, remove: u32 = 0 }
+pub fn Server.edit(mut p: Server, changes: Vec<Change>) needs { Pw } {
     if !p.online { return }
     if p.pending >= 0 { warn(mut p,"Waiting for PipeWire. Try again."); return }
-    if link != 0 {
-        let i = p.lookup(link,.Link) ?? return
-        if Pw.remove(p.registry,p.objects[i].id) < 0 { warn(mut p,"Cannot disconnect link"); return }
-    } else {
-        let i = p.lookup(output,.Output) ?? return
-        let j = p.lookup(input,.Input) ?? return
-        let props = link_props(p.objects[i],p.objects[j])
-        if props == 0 { warn(mut p,"Cannot prepare link"); return }
-        // pw_properties starts with the spa_dict accepted by create_object.
-        p.created = Pw.create(p.core,c"link-factory",c"PipeWire:Interface:Link",3,props,0)
-        Pw.free(props)
-        if p.created == 0 { warn(mut p,"Cannot create link"); return }
+    for change in changes {
+        if change.remove != 0 {
+            let i = p.lookup(change.remove,.Link) ?? continue
+            if Pw.remove(p.registry,p.objects[i].id) < 0 { warn(mut p,"Cannot disconnect link") }
+        } else {
+            let i = p.lookup(change.output,.Output) ?? continue
+            let j = p.lookup(change.input,.Input) ?? continue
+            let props = link_props(p.objects[i],p.objects[j])
+            if props == 0 { warn(mut p,"Cannot prepare link"); continue }
+            let proxy = Pw.create(p.core,c"link-factory",c"PipeWire:Interface:Link",3,props,0)
+            Pw.free(props)
+            if proxy == 0 { warn(mut p,"Cannot create link") } else { p.created.push(proxy) }
+        }
     }
     p.pending = Pw.sync(p.core,0,0)
     if p.pending < 0 { enqueue(p.queue,Event { kind: PW_LOST }) }

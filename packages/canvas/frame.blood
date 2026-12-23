@@ -37,16 +37,56 @@ pub fn Frame.rect(mut f: Frame,x: f64,y: f64,w: f64,h: f64,radius: f64,c: u32) {
     f.boxes.push(ui.engine.quad(r,ui.Rect.zero(),ui.engine.QUAD_RECT,flags,(radius*f.scale).to_f32(),0.0,
         ui.Color.from_rgb(c,1.0),ui.Color.clear(),0.0,0.0,0.0,1.0))
 }
-fn stroke(mut f: Frame, a: ui.canvas.Pt, ctrl: ui.canvas.Pt, b: ui.canvas.Pt, weight: f64, c: u32, kind: u32) {
+
+// Start one period before the viewport so partial dots survive panning.
+priv fn grid_start(origin: f64, gap: f64) -> f64 {
+    let pixel = std.f64.round(origin)
+    pixel - (std.f64.floor(pixel/gap)+1.0)*gap
+}
+
+// The Linux renderer drops quads after 4096. Draw a whole screen-space
+// row in one stroke so the grid never consumes the cards' quad budget.
+// Snap the pitch and phase once to keep each dash two points wide.
+pub fn Frame.dot_grid(mut f: Frame, x: f64, y: f64, spacing: f64, c: u32) {
+    let gap = std.f64.round(spacing)
+    if gap < 3.0 { return }
+    let duty = std.f64.round(255.0*2.0/gap).to_u32()
+    let ink = ui.Color.from_rgb(c,1.0)
+    let left = grid_start(x,gap)
+    let right = f.width+gap
+    let mid = ((left+right)*0.5).to_f32()
+    let row = grid_start(y,gap)+1.0
+    while row < f.height+1.0 {
+        let v = row.to_f32()
+        let st = ui.engine.stroke_inst(left.to_f32(),v,mid,v,right.to_f32(),v,1.0,(right-left).to_f32(),
+            0.0,1.0,0.0,gap.to_f32(),duty,ui.engine.STROKE_LINE,ui.CAP_DASH,ink,1.0,ui.engine.NO_CLIP)
+        f.lines.push(st.with_band(f.layer))
+        row += gap
+    }
+}
+
+test "a zoomed-out 4K grid leaves every rectangle available for the graph" {
+    let frame = Frame.new(3840.0,2160.0)
+    frame.dot_grid(-331.75,208.5,12.0,0x2a2a2c)
+    assert frame.boxes.len() == 0
+    assert frame.lines.len() == 181
+}
+
+fn stroke(mut f: Frame, a: ui.canvas.Pt, ctrl: ui.canvas.Pt, b: ui.canvas.Pt, weight: f64, c: u32, kind: u32, caps: u32) {
     let length = ui.canvas.quad_len(a,ctrl,b)
     let st = ui.engine.stroke_inst(a.x,a.y,ctrl.x,ctrl.y,b.x,b.y,(weight*f.scale*0.5).to_f32(),length,
-        0.0,1.0,0.0,0.0,255,kind,0,ui.Color.from_rgb(c,1.0),1.0,ui.engine.NO_CLIP)
+        0.0,1.0,0.0,0.0,255,kind,caps,ui.Color.from_rgb(c,1.0),1.0,ui.engine.NO_CLIP)
     f.lines.push(st.with_band(f.layer))
 }
 pub fn Frame.line(mut f: Frame,x: f64,y: f64,a: f64,b: f64,weight: f64,c: u32) {
     let p = point(f,x,y)
     let q = point(f,a,b)
-    stroke(mut f,p,ui.canvas.Pt.mid(p,q),q,weight,c,ui.engine.STROKE_LINE)
+    stroke(mut f,p,ui.canvas.Pt.mid(p,q),q,weight,c,ui.engine.STROKE_LINE,0)
+}
+pub fn Frame.capsule(mut f: Frame,x: f64,y: f64,a: f64,b: f64,weight: f64,c: u32) {
+    let p = point(f,x,y)
+    let q = point(f,a,b)
+    stroke(mut f,p,ui.canvas.Pt.mid(p,q),q,weight,c,ui.engine.STROKE_LINE,ui.CAP_ROUND)
 }
 // Split a horizontal-tangent cubic into quadratic strokes through the
 // midpoint of each interval. The endpoints follow the hit-test curve.
@@ -61,7 +101,7 @@ pub fn Frame.wire(mut f: Frame,x: f64,y: f64,a: f64,b: f64,bend: f64,weight: f64
         let m = curve(f,x,y,a,b,bend,(i.to_f64()+0.5)/8.0)
         let q = curve(f,x,y,a,b,bend,(i.to_f64()+1.0)/8.0)
         let ctrl = ui.canvas.Pt.new(2.0*m.x-(p.x+q.x)*0.5,2.0*m.y-(p.y+q.y)*0.5)
-        stroke(mut f,p,ctrl,q,weight,c,ui.engine.STROKE_BEZIER)
+        stroke(mut f,p,ctrl,q,weight,c,ui.engine.STROKE_BEZIER,0)
         p = q
     }
 }

@@ -18,6 +18,7 @@ fn input(e: ui.engine.HostEvent) -> Option<Event> {
                 127 | 0xf728 => 8
                 102 | 70 | 48 => 9
                 97 | 65 => 10
+                49 => 13
                 43 | 61 => 11
                 45 => 12
                 _ => return .None
@@ -53,8 +54,14 @@ fn run() -> u8 needs { ui.WindowHost, pipewire.Pw, std.Unsafe, std.sys.Stdio } {
         // Linux Blood UI cannot watch a second file descriptor yet. Bound
         // the wait so the registry continues updating even with no input.
         let count = w.poll(if dirty { 0u64 } else { 32u64 },mut events)
-        if s.server.update(ui.WindowHost.now_ns()) {
+        let changed = s.server.update(ui.WindowHost.now_ns())
+        if changed || s.server.audio_changed { sync_master(mut s) }
+        if changed {
             refresh(mut s)
+            dirty = true
+        } else if s.server.audio_changed {
+            if s.server.props_changed { rebuild_inspector(mut s) }
+            levels(mut s.graph,s.server)
             dirty = true
         }
         for i in 0..count {
