@@ -59,7 +59,7 @@ pub struct Property { key: str, value: str }
 // including across a disconnect and reconnect.
 pub struct Object {
     id: u32, handle: u32, kind: Kind
-    owner: u32 = 0, output: u32 = 0, input: u32 = 0
+    owner: u32 = 0, port_id: u32 = 0, output: u32 = 0, input: u32 = 0
     name: str = "", label: str = "", detail: str = "", channel: str = "", group: str = ""
     writable: bool = false
     props: Vec<Property> = [], registry_props: Option<Vec<Property>> = .None, state: str = ""
@@ -218,7 +218,8 @@ fn read_object(e: Event, handle: u32) -> Option<Object> needs { Pw } {
         if label == "" { label = property(p,c"port.alias") }
         if label == "" { label = "Unnamed" }
         let kind = if dir == "out" { Kind.Output } else { Kind.Input }
-        return .Some(Object { kind, id: e.id, handle, owner, label, detail: property(p,c"format.dsp"),
+        let port_id = std.num.parse_u32(property(p,c"port.id")) ?? 0u32
+        return .Some(Object { kind, id: e.id, handle, owner, port_id, label, detail: property(p,c"format.dsp"),
             channel: property(p,c"audio.channel"), group: property(p,c"port.group") })
     }
     let output = std.num.parse_u32(property(p,c"link.output.port")) ?? return .None

@@ -29,49 +29,115 @@ test "fit and pointer zoom preserve the port under the cursor" {
 }
 
 @derive(Copy)
-struct Curve { a: Point, b: Point, bend: f64 }
+struct Curve { a: Point, b: Point, start: f64 = 0.0, end: f64 = 0.0 }
 fn cable(a: Point, b: Point) -> Curve {
-    Curve { a, b, bend: bound((b.x - a.x) * 0.48, 58.0, 245.0) }
-}
-// Backward and self connections need space to go around the nodes.
-fn path(a: Point, b: Point, top: f64) -> Vec<Curve> {
-    if b.x >= a.x + 30.0 { return [cable(a,b)] }
-    let c = Point { x: a.x + 25.0, y: top - 14.0 }
-    let d = Point { x: b.x - 25.0, y: c.y }
-    [Curve { a, b: c, bend: 52.0 }, Curve { a: c, b: d, bend: -24.0 }, Curve { a: d, b, bend: 52.0 }]
-}
-fn link_path(g: Graph, link: Link) -> Vec<Curve> {
-    let a = g.ports[link.src]
-    let b = g.ports[link.dst]
-    path(jack(g,a), jack(g,b), least(g.nodes[a.node].pos.y, g.nodes[b.node].pos.y))
+    let bend = bound((b.x - a.x) * 0.48, 58.0, 245.0)
+    Curve { a, b, start: bend, end: -bend }
 }
 fn sample(c: Curve, t: f64) -> Point {
-    let u = 1.0 - t
-    let v = t*t*(3.0 - 2.0*t)
-    Point { x: c.a.x + (c.b.x-c.a.x)*v + 3.0*u*t*(u-t)*c.bend, y: c.a.y + (c.b.y-c.a.y)*v }
+    let (x,y) = canvas.curve_point(c.a.x,c.a.y,c.b.x,c.b.y,c.start,c.end,t)
+    Point { x, y }
 }
-fn near_curve(p: Point, c: Curve, radius: f64) -> bool {
+
+// Nest wider turns around the ports farther from the horizontal run.
+// A cubic with equal horizontal offsets reaches 3/4 of that offset.
+fn turn_reach(dy: f64, row: u64, count: u64) -> f64 {
+    let outer = if dy < 0.0 { row } else { count-1-row }
+    (bound(std.f64.abs(dy)*0.26,44.0,72.0)+20.0*outer.to_f64()) * (4.0/3.0)
+}
+fn link_path(g: Graph, link: Link) -> Vec<Curve> {
+    let src = g.ports[link.src]
+    let dst = g.ports[link.dst]
+    let a = jack(g,src)
+    let b = jack(g,dst)
+    if b.x >= a.x+30.0 { return [cable(a,b)] }
+
+    // For a round trip, run one direction above the upper card and
+    // the other through the gap beneath it. Use only card geometry.
+    let from = g.nodes[src.node]
+    let to = g.nodes[dst.node]
+    let bottom = from.pos.y+height(from)
+    let gap = to.pos.y-bottom
+    let row = src.row.to_f64()
+    let last = from.outputs.to_f64()-1.0
+    let y = least(from.pos.y,to.pos.y)-30.0-20.0*row
+    if gap >= 40.0+20.0*last {
+        y = bottom+least(34.0,(gap-20.0*last)*0.5)+20.0*(last-row)
+    } else if from.pos.y < to.pos.y {
+        y = most(bottom,to.pos.y+height(to))+30.0+20.0*(last-row)
+    }
+    let right = turn_reach(y-a.y,src.row,from.outputs)
+    let left = -turn_reach(y-b.y,dst.row,to.inputs)
+    let c = Point { x: most(a.x,b.x+20.0), y }
+    let d = Point { x: least(b.x,a.x-20.0), y }
+    [Curve { a, b: c, start: right, end: right }, Curve { a: c, b: d },
+        Curve { a: d, b, start: left, end: left }]
+}
+
+fn curve_distance2(p: Point, c: Curve) -> f64 {
+    let best = distance2(p,c.a)
     let a = c.a
-    for j in 1..=32u64 {
-        let b = sample(c, j.to_f64()/32.0)
+    let steps = if c.start == 0.0 && c.end == 0.0 { 1u64 } else { 32u64 }
+    for j in 1..=steps {
+        let b = sample(c,j.to_f64()/steps.to_f64())
         let dx = b.x-a.x
         let dy = b.y-a.y
         let t = bound(((p.x-a.x)*dx + (p.y-a.y)*dy)/most(0.0001,dx*dx+dy*dy),0.0,1.0)
-        if distance2(p, Point { x: a.x+t*dx, y: a.y+t*dy }) < radius*radius { return true }
+        best = least(best,distance2(p, Point { x: a.x+t*dx, y: a.y+t*dy }))
         a = b
     }
-    false
+    best
 }
 
 test "a cable can be selected and self-links route above the device" {
-    let a = Point { x: 150.0, y: 150.0 }
-    let b = Point { x: 400.0, y: 340.0 }
-    let c = cable(a,b)
-    assert near_curve(sample(c,0.5),c,5.0)
-    assert !near_curve(Point {},c,5.0)
-    let reverse = path(b,a,60.0)
+    let g = example_graph()
+    let c = cable(Point { x: 150.0, y: 150.0 },Point { x: 400.0, y: 340.0 })
+    assert curve_distance2(sample(c,0.5),c) < 0.01
+    assert curve_distance2(Point {},c) > 25.0
+    g.nodes[0].inputs = 1
+    g.ports[2].node = 0
+    let reverse = link_path(g,Link { handle: 1, src: 0, dst: 2 })
     assert reverse.len() == 3
-    assert reverse[1].a.y < 60.0
+    assert reverse[1].a.y < g.nodes[0].pos.y
+}
+
+test "stereo round trips have four individually selectable runs after arrange and drag" {
+    let objects: Vec<pipewire.Object> = [
+        pipewire.Object { id: 1, handle: 1, kind: .Device },
+        pipewire.Object { id: 2, handle: 2, kind: .Node, device: 1, detail: "Audio/Source" },
+        pipewire.Object { id: 3, handle: 3, kind: .Node, device: 1, detail: "Audio/Sink" },
+        pipewire.Object { id: 4, handle: 4, kind: .Node, detail: "Audio/Duplex" },
+        pipewire.Object { id: 10, handle: 10, kind: .Output, owner: 2, detail: "audio" },
+        pipewire.Object { id: 11, handle: 11, kind: .Output, owner: 2, detail: "audio", port_id: 1 },
+        pipewire.Object { id: 12, handle: 12, kind: .Input, owner: 3, detail: "audio" },
+        pipewire.Object { id: 13, handle: 13, kind: .Input, owner: 3, detail: "audio", port_id: 1 },
+        pipewire.Object { id: 14, handle: 14, kind: .Input, owner: 4, detail: "audio" },
+        pipewire.Object { id: 15, handle: 15, kind: .Input, owner: 4, detail: "audio", port_id: 1 },
+        pipewire.Object { id: 17, handle: 17, kind: .Output, owner: 4, detail: "audio", port_id: 1 },
+        pipewire.Object { id: 16, handle: 16, kind: .Output, owner: 4, detail: "audio" },
+        pipewire.Object { id: 20, handle: 20, kind: .Link, output: 10, input: 14 },
+        pipewire.Object { id: 21, handle: 21, kind: .Link, output: 11, input: 15 },
+        pipewire.Object { id: 22, handle: 22, kind: .Link, output: 16, input: 12 },
+        pipewire.Object { id: 23, handle: 23, kind: .Link, output: 17, input: 13 }
+    ]
+    let s = App { w: 900.0, h: 560.0, graph: snapshot(Graph {},0,true,objects) }
+    arrange(mut s.graph,true)
+    assert s.graph.ports[6].row == 1 && s.graph.ports[7].row == 0
+    for pass in 0..2u64 {
+        if pass == 1 { move_block(mut s.graph,4,-65.0,12.0) }
+        fit(mut s)
+        let effect = s.graph.blocks[1]
+        for l in s.graph.links {
+            let path = link_path(s.graph,l)
+            let mid = sample(path[1],0.5)
+            if l.handle < 22 { assert mid.y < effect.pos.y }
+            else { assert mid.y > effect.pos.y+effect.h && mid.y < s.graph.blocks[0].pos.y }
+            assert sample(path[0],0.95).x > path[0].b.x
+            assert sample(path[2],0.05).x < path[2].a.x
+            s.mouse = Point { x: s.origin.x+mid.x*s.scale, y: s.origin.y+mid.y*s.scale }
+            assert s.mouse.y > TOP && hit(s).wire == l.handle
+        }
+    }
 }
 
 @derive(Copy)
@@ -100,11 +166,16 @@ fn marker_contains(m: Marker, p: Point) -> bool {
     std.f64.abs(dx*m.axis.x+dy*m.axis.y) <= 14.0 && std.f64.abs(dy*m.axis.x-dx*m.axis.y) <= 9.0
 }
 
-// The two return paths share their top segment. Put the marker near
-// the outputs for those paths and for crossed port order.
 fn pair_marker(g: Graph, link: Link, peer: Link) -> Marker {
-    let a = link_path(g,link)[0]
-    let b = link_path(g,peer)[0]
+    let first = link_path(g,link)
+    let second = link_path(g,peer)
+    if first.len() == 3 && second.len() == 3 {
+        let x = (first[1].a.x+first[1].b.x)*0.5
+        let y = (first[1].a.y+second[1].a.y)*0.5
+        return Marker { pos: Point { x, y }, axis: Point { y: 1.0 } }
+    }
+    let a = first[0]
+    let b = second[0]
     let t = if (a.a.y-b.a.y)*(a.b.y-b.b.y) <= 0.0 { 0.23 } else { 0.5 }
     let u = sample(a,t)
     let v = sample(b,t)
@@ -174,11 +245,18 @@ fn hit(s: App) -> Hit {
             if marker_contains(m,p) { return Hit { wire: g.links[i].handle } }
         }
     }
+    let best = 36.0/(s.scale*s.scale)
+    let wire = 0u32
     for l in g.links {
         for c in link_path(g,l) {
-            if near_curve(p,c,6.0/s.scale) { return Hit { wire: l.handle } }
+            let d = curve_distance2(p,c)
+            if d < best {
+                best = d
+                wire = l.handle
+            }
         }
     }
+    if wire != 0 { return Hit { wire } }
     for rev in 0..g.order.len() {
         let b = g.blocks[g.order[g.order.len()-1-rev]]
         if b.device != 0 && inside(p,b.pos.x,b.pos.y,b.w,b.h) { return Hit { block: b.handle } }

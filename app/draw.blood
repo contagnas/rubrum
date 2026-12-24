@@ -149,10 +149,10 @@ fn node(mut canvas: canvas.Frame, g: Graph, i: u64, h: Hit, s: App) {
 }
 fn draw_cable(mut canvas: canvas.Frame, curves: Vec<Curve>, c: u32, selected: bool) {
     for segment in curves {
-        canvas.wire(segment.a.x,segment.a.y,segment.b.x,segment.b.y,segment.bend,if selected { 9.0 } else { 6.0 },BG)
+        canvas.wire(segment.a.x,segment.a.y,segment.b.x,segment.b.y,segment.start,segment.end,if selected { 9.0 } else { 6.0 },BG)
     }
     for seg in curves {
-        canvas.wire(seg.a.x,seg.a.y,seg.b.x,seg.b.y,seg.bend,if selected { 5.0 } else { 2.8 },if selected { TEXT } else { c })
+        canvas.wire(seg.a.x,seg.a.y,seg.b.x,seg.b.y,seg.start,seg.end,if selected { 5.0 } else { 2.8 },if selected { TEXT } else { c })
     }
 }
 fn chain(mut canvas: canvas.Frame, m: Marker, ink: u32, bg: u32) {
@@ -255,7 +255,7 @@ fn header(mut canvas: canvas.Frame, s: App, h: Hit) {
     canvas.rect(0.0,0.0,s.w,TOP,0.0,BAR)
     canvas.rect(0.0,TOP-1.0,s.w,1.0,0.0,EDGE)
     canvas.rect(20.0,16.0,32.0,32.0,9.0,ACCENT)
-    canvas.wire(27.0,38.0,45.0,26.0,11.0,2.8,BG)
+    canvas.wire(27.0,38.0,45.0,26.0,11.0,-11.0,2.8,BG)
     dot(mut canvas,27.0,38.0,3.1,BG)
     dot(mut canvas,45.0,26.0,3.1,BG)
     label(mut canvas,63.0,31.5,120.0,19.5,700,TEXT,"Rubrum")

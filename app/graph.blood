@@ -22,6 +22,7 @@ struct Port {
     id: u32
     node: u64
     row: u64
+    port_id: u32 = 0
     output: bool
     media: u32
     label: str
@@ -222,10 +223,21 @@ fn snapshot(old: Graph, filter: u32, grouped: bool, objects: Vec<pipewire.Object
         if media == 1 { g.nodes[node].audio = true }
         let output = kind == pipewire.Kind.Output
         let row = if output { g.nodes[node].outputs } else { g.nodes[node].inputs }
+        // PipeWire can announce channel 1 before 0. Insert by local port
+        // number without moving the indices used by links and selections.
+        let port_id = objects[i].port_id
+        if row > 0 {
+            for p in mut g.ports {
+                if p.node == node && p.output == output && p.port_id > port_id {
+                    p.row += 1
+                    row -= 1
+                }
+            }
+        }
         if output { g.nodes[node].outputs += 1 } else { g.nodes[node].inputs += 1 }
         let id = objects[i].id
         ports.insert(id, g.ports.len())
-        g.ports.push(Port { id, handle: objects[i].handle, node, row, output, media, device: physical,
+        g.ports.push(Port { id, handle: objects[i].handle, node, row, port_id, output, media, device: physical,
             channel: objects[i].channel.clone(), group: objects[i].group.clone(), label: objects[i].label.clone() })
     }
     for i in 0..count {
@@ -394,6 +406,15 @@ fn lane(g: Graph, i: u64, middle: bool, left: f64, right: f64) -> u64 {
     if left <= right { 0u64 } else { 2u64 }
 }
 
+// Put duplex processors above hardware, then keep other software sources
+// near them. They often feed the same playback ports.
+fn placement_phase(g: Graph, b: Block) -> u64 {
+    let hardware = g.nodes[b.members[0]].device != 0
+    if b.sending && b.receiving { return if hardware { 1u64 } else { 0u64 } }
+    if b.sending { return if b.column == 1 && !hardware { 2u64 } else { 3u64 } }
+    if b.receiving { 4u64 } else { 5u64 }
+}
+
 fn arrange(mut g: Graph, reset: bool) {
     let fresh = reset || !(for b in g.blocks { if b.placed { break true } } else { false })
     let middle = for b in g.blocks { if b.receiving && b.sending { break true } } else { false }
@@ -410,22 +431,23 @@ fn arrange(mut g: Graph, reset: bool) {
     let right = if middle { widths[0]+widths[1]+224.0 } else { widths[0]+264.0 }
     let columns: [f64; 3] = [0.0,widths[0]+112.0,right]
     let bottoms: [f64; 3] = [0.0,0.0,0.0]
-    for pass in 0..4u64 {
+    for pass in 0..6u64 {
         for i in 0..g.blocks.len() {
             let b = g.blocks[i]
-            if b.placed { continue }
-            let phase = if b.sending && b.receiving { 0u64 } else if b.sending { 1u64 }
-                else if b.receiving { 2u64 } else { 3u64 }
-            if pass != phase { continue }
-            let x = columns[b.column]
+            if b.placed || placement_phase(g,b) != pass { continue }
+            let x = columns[b.column]+(if b.column == 1 { (widths[1]-b.w)*0.5 } else { 0.0 })
             let y = 0.0
-            if b.receiving && !b.sending {
+            // Align outer columns with the blocks they connect to.
+            let source = b.column == 0 && b.sending
+            if source || (b.receiving && !b.sending) {
                 let linked = false
                 for l in g.links {
-                    if g.nodes[g.ports[l.dst].node].block != i { continue }
                     let src = g.nodes[g.ports[l.src].node].block
-                    if g.blocks[src].placed && (!linked || g.blocks[src].pos.y < y) {
-                        y = g.blocks[src].pos.y
+                    let dst = g.nodes[g.ports[l.dst].node].block
+                    if (source && src != i) || (!source && dst != i) { continue }
+                    let other = if source { dst } else { src }
+                    if g.blocks[other].placed && (!linked || g.blocks[other].pos.y < y) {
+                        y = g.blocks[other].pos.y
                         linked = true
                     }
                 }
@@ -434,8 +456,9 @@ fn arrange(mut g: Graph, reset: bool) {
                 let before = y
                 for other in g.blocks {
                     if !other.placed || other.pos.x >= x+b.w+32.0 || other.pos.x+other.w+32.0 <= x { continue }
-                    if other.pos.y < y+b.h+38.0 && other.pos.y+other.h+38.0 > y {
-                        y = other.pos.y+other.h+38.0
+                    let gap = if b.column == 1 && other.column == 1 { 84.0 } else { 38.0 }
+                    if other.pos.y < y+b.h+gap && other.pos.y+other.h+gap > y {
+                        y = other.pos.y+other.h+gap
                     }
                 }
                 if y == before { break }
@@ -503,6 +526,14 @@ fn fit(mut s: App) {
         lo.y = least(lo.y, n.pos.y)
         hi.x = most(hi.x, n.pos.x + n.w)
         hi.y = most(hi.y, n.pos.y + n.h)
+    }
+    for link in s.graph.links {
+        let path = link_path(s.graph,link)
+        if path.len() == 1 { continue }
+        lo.x = least(lo.x,path[2].a.x+0.75*path[2].start)
+        hi.x = most(hi.x,path[0].b.x+0.75*path[0].start)
+        lo.y = least(lo.y,path[1].a.y)
+        hi.y = most(hi.y,path[1].a.y)
     }
     let a = (s.w - 92.0) / (hi.x - lo.x)
     let b = (canvas_bottom(s) - TOP - 74.0) / (hi.y - lo.y)
